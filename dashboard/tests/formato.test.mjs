@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   actualizarAlerta, agruparPorDia, diaLima, etiquetaClase, etiquetaDia, formatearKg, formatearPct,
-  haceTexto, horaLima, inicioDiaLimaMs, limitarPct, nivelVolumen, resumenDe, segundosDesde,
+  haceTexto, horaLima, inicioDiaLimaMs, limitarPct, nivelVolumen, resumenDe, segundosDesde, textoEstadoReportado,
 } from "../lib/formato.mjs";
 
 test("hora y día en Lima (UTC-5)", () => {
@@ -97,4 +97,12 @@ test("resumenDe: día y semana", () => {
   assert.equal(semana.depositos, 3);
   assert.equal(semana.total_kg, 1.51);
   assert.equal(resumenDe([], "dia", AHORA).total_kg, 0);
+});
+
+test("texto del estado de un nodo (solo cuenta mensajes de estado)", () => {
+  assert.equal(textoEstadoReportado(null), "sin estado reportado aún");
+  assert.equal(textoEstadoReportado(undefined), "sin estado reportado aún");
+  assert.equal(textoEstadoReportado(2), "estado reportado ahora");
+  assert.equal(textoEstadoReportado(300), "estado reportado hace 5 min");
+  assert.equal(textoEstadoReportado(3 * 3600), "estado reportado hace 3 h");
 });

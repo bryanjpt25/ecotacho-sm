@@ -1,4 +1,4 @@
-import { haceTexto, segundosDesde } from "../lib/formato.mjs";
+import { segundosDesde, textoEstadoReportado } from "../lib/formato.mjs";
 
 const NODOS = [
   { id: "sensores", nombre: "Sensores", detalle: "Peso y volumen (ESP32)" },
@@ -20,8 +20,8 @@ export default function EstadoNodos({ nodos, ahoraMs }) {
                 {n.nombre}{" "}
                 <span className={`estado-texto estado-${datos.estado}`}>{TEXTO[datos.estado] || TEXTO.desconocido}</span>
               </p>
-              <p className="nota">
-                {n.detalle} · último mensaje {segundos === null ? "—" : haceTexto(segundos)}
+              <p className="nota" title="Hora del último aviso de estado (en línea / fuera de línea) del nodo. Los datos de peso y volumen llegan aparte, por la telemetría.">
+                {n.detalle} · {textoEstadoReportado(segundos)}
               </p>
             </div>
           </li>

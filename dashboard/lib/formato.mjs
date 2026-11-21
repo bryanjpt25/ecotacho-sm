@@ -106,6 +106,13 @@ export function haceTexto(segundos) {
   return `hace ${Math.floor(s / 86400)} d`;
 }
 
+// Texto bajo cada nodo. Cuenta solo los mensajes de ESTADO (online/offline), no la telemetría:
+// un nodo encendido desde hace horas dice "estado reportado hace 3 h" aunque sus datos lleguen cada 5 s.
+export function textoEstadoReportado(segundos) {
+  if (segundos === null || segundos === undefined) return "sin estado reportado aún";
+  return `estado reportado ${haceTexto(segundos)}`;
+}
+
 // --- Agregaciones --------------------------------------------------------------------
 // kg por día de Lima durante los últimos `dias` días (el último es hoy), con ceros donde no hay datos.
 export function agruparPorDia(depositos, ahoraMs, dias = 7) {
