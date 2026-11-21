@@ -20,7 +20,7 @@ Todo el stack corre en local (Docker Compose en una laptop); la demo no depende 
                                                                        |
                                                              REST + WebSocket
                                                                        |
-                                                               [Dashboard web]
+                                                       [Dashboard web (Next.js, :3000)]
 ```
 
 - **Contratos** (tópicos, JSON, colecciones, REST y WebSocket): [`docs/contratos.md`](docs/contratos.md). Es la fuente de verdad: cualquier cambio se hace ahí y sube la versión.
@@ -46,10 +46,11 @@ curl http://localhost:8000/api/v1/salud
 #    {"status":"ok","mongo":"ok","mqtt":"ok","indices":"ok"}
 ```
 
-- **Ver eventos en vivo:** abre `tools/ws_test.html` en el navegador (se conecta a `ws://localhost:8000/ws/tacho`).
-- **Sin hardware:** `python tools/simular_nodos.py` publica telemetría, visión y peso según el contrato (usa `MQTT_USER` y `MQTT_PASSWORD` del entorno, o `--user` y `--password`). Opciones: `--depositos`, `--vol-por-deposito` (para llegar a la alerta de llenado), `--manual` (Plan B), `--sin-vision`, `--retiro`.
+- **Dashboard:** abre <http://localhost:3000>. Muestra el tacho real (`tacho-unmsm-01`); con `?tacho=tacho-sim-01` muestra el simulado, y `?modo=sim` genera datos de ejemplo en el navegador sin usar el backend. Detalles en [`dashboard/README.md`](dashboard/README.md).
+- **Sin hardware:** `docker compose --profile sim up simulador` publica telemetría, visión y peso del tacho **simulado** `tacho-sim-01` (el dashboard lo marca con el aviso «DATOS SIMULADOS» y no se mezcla con el tacho real). Sin Docker: `python tools/simulador/simulador.py --broker localhost` (lee `MQTT_USER` y `MQTT_PASSWORD` del entorno, o usa `--user` y `--password`). Opciones: `--velocidad 4`, `--max-depositos 20`, `--manual` (Plan B), `--semilla 1`.
+- **Ver eventos crudos:** `tools/ws_test.html` en el navegador (se conecta a `ws://localhost:8000/ws/tacho`).
 - **Backend fuera de Docker:** `pip install -r requirements.txt` y `uvicorn app:app --env-file .env`. La app no lee `.env` por sí sola; sin `--env-file` usa los valores por defecto.
-- **CORS:** si el dashboard no corre en `http://localhost:3000`, ajusta `CORS_ORIGINS` en `.env` (varios orígenes separados por comas).
+- **CORS:** por defecto el backend acepta el dashboard en `http://localhost:3000` y `http://127.0.0.1:3000`. Si lo abres desde otro equipo (por ejemplo `http://192.168.1.50:3000`), agrega ese origen a `CORS_ORIGINS` en `.env` (separados por comas).
 - **Los nodos ESP32** necesitan la IP fija de la laptop (reserva una IP en el router) y el puerto 1883 abierto en su firewall.
 
 ### Pruebas
@@ -57,6 +58,7 @@ curl http://localhost:8000/api/v1/salud
 ```bash
 pip install -r requirements-dev.txt
 python -m unittest discover tests        # o: pytest
+(cd dashboard && npm install && npm test)    # pruebas del dashboard (Node 18.17 o superior)
 ```
 
 Firmware (lógica del nodo de visión, sin necesidad de la placa):
@@ -76,10 +78,11 @@ Para compilar el firmware con PlatformIO, copia `bryan/ecotacho-ai-node/include/
 ├── app.py                   Backend: ingesta MQTT, correlación, REST y WebSocket
 ├── logica.py                Lógica pura (validación, correlador, histéresis)
 ├── tests/                   Pruebas de la lógica y del flujo completo
-├── docs/contratos.md        Contratos técnicos (v1.7)
+├── docs/contratos.md        Contratos técnicos (v1.8)
 ├── docker-compose.yml       Mosquitto + MongoDB + backend
 ├── docker/mosquitto/        Configuración del broker (con autenticación)
-├── tools/                   ws_test.html (cliente WebSocket) y simular_nodos.py
+├── dashboard/               Dashboard web (Next.js): tarjetas, gauge, gráficos e historial
+├── tools/                   ws_test.html (cliente WebSocket) y simulador/ (nodos simulados)
 ├── bryan/ecotacho-ai-node/  Firmware del nodo de visión (ESP32-CAM, PlatformIO)
 ├── alvaro/ maricielo/ milagros/ sadith/    Carpetas reservadas (vacías)
 ├── data/                    Datos de ejemplo y exportes de pruebas

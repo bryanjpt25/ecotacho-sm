@@ -1,8 +1,8 @@
-# EcoTacho SM — Contratos Técnicos e Interfaces (v1.7)
+# EcoTacho SM — Contratos Técnicos e Interfaces (v1.8)
 
 | Campo | Valor |
 |---|---|
-| Versión | 1.7 (borrador) |
+| Versión | 1.8 (borrador) |
 | Fecha | 20-nov-2026 |
 | Autor | Bryan |
 | Estado | Borrador; los puntos marcados **(propuesta)** son decisiones de diseño ajustables |
@@ -17,6 +17,7 @@ Identificador de tacho por defecto: `tacho-unmsm-01`
 * `uptime_ms` solo sirve para ordenar eventos de un mismo nodo; no es hora.
 * Valores de `{nodo}`: `sensores` (ESP32: HX711 + HC-SR04) y `vision` (ESP32-CAM + LCD).
 * Hora de Lima (UTC−5) solo se aplica al mostrar en el dashboard.
+* Los tachos cuyo `tacho_id` empieza con `tacho-sim` son **simulados** (simulador de nodos): no se mezclan con los del tacho real y el dashboard muestra el aviso permanente «DATOS SIMULADOS». El dashboard también tiene el modo `?modo=sim`, que genera datos de ejemplo en el navegador sin usar el backend.
 
 ---
 
@@ -259,6 +260,7 @@ Si MongoDB no está disponible al conectarse, el servidor cierra con el código 
 ## 7. Control de cambios
 
 * Cualquier cambio de un tópico, un campo o un endpoint se hace en este archivo, con una línea en el registro de cambios y subiendo la versión.
+* **v1.8:** convención `tacho-sim*` para tachos simulados y avisos de simulación en el dashboard.
 * **v1.7:** broker con autenticación obligatoria y `client_id` únicos; los retiros se deduplican por `event_id` (índice único parcial en `telemetry_logs`); las visiones `pendiente` huérfanas pasan a `sin_peso` al arrancar el backend; `/api/v1/salud` agrega `indices`; se corrige la descripción de `estado_nodo` (se envía con cada mensaje de estado en vivo, no solo ante cambios).
 * **v1.6:** la alerta de llenado se guarda en `telemetry_logs` (sobrevive a reinicios) y se difunde el evento WebSocket `alerta_llenado` cuando cambia.
 * **v1.5:** los mensajes de estado retenidos no actualizan `last_seen`; el backend ignora retenidos en tópicos que no son de estado.

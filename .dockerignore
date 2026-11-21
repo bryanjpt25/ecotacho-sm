@@ -5,6 +5,9 @@ rama.zip
 __pycache__/
 *.pyc
 .env
+node_modules/
+dashboard/
+tools/
 bryan/
 alvaro/
 sadith/

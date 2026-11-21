@@ -46,13 +46,37 @@ services:
       - MQTT_PORT=1883
       - MQTT_USER=${MQTT_USER:?Define MQTT_USER en .env}
       - MQTT_PASSWORD=${MQTT_PASSWORD:?Define MQTT_PASSWORD en .env}
-      # Orígenes del dashboard separados por comas (ej. http://localhost:3000,http://localhost:5173)
-      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      # Orígenes del dashboard separados por comas. Si abres el dashboard desde otro equipo, agrega
+      # su origen, p. ej. http://192.168.1.50:3000
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     depends_on:
       mosquitto:
         condition: service_started
       mongodb:
         condition: service_healthy
+
+  dashboard:
+    build: ./dashboard
+    container_name: ecotacho_dashboard
+    restart: always
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+  # Simulador de nodos (opcional): docker compose --profile sim up simulador
+  simulador:
+    build: .
+    container_name: ecotacho_simulador
+    profiles: ["sim"]
+    environment:
+      - MQTT_USER=${MQTT_USER:?Define MQTT_USER en .env}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:?Define MQTT_PASSWORD en .env}
+    volumes:
+      - ./tools/simulador:/sim:ro
+    command: ["python", "/sim/simulador.py", "--broker", "mosquitto", "--tacho", "tacho-sim-01"]
+    depends_on:
+      - mosquitto
 
 volumes:
   mongo_data:
