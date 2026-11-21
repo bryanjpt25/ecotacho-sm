@@ -1,97 +1,108 @@
 # ♻️ EcoTacho SM
 
-Repositorio oficial para el desarrollo del prototipo de sistema inteligente de clasificación de residuos (**Eco Punto Smart**) para el Hackathon CITE - UNMSM[cite: 2].
+Prototipo de **tacho inteligente** que clasificará el residuo localmente con TinyML, mide peso y nivel de llenado, y envía los eventos por MQTT a un dashboard con kg por tipo, estado de los nodos e historial.
+
+Proyecto del **Hackathon Smart City San Marcos 2026** (Desafío Medio Ambiente, CITE – FIEE-UNMSM). Evento presencial: **2 de diciembre de 2026**.
+
+> **Estado: prototipo en desarrollo.** El backend, el broker y el simulador de nodos funcionan; el nodo de visión usa hoy un motor de inferencia **simulado** (el modelo TinyML aún no está entrenado). Lo que funciona, lo que se simula y lo que falta se declara en la matriz de alcance de la guía técnica (sección 2). Todo dato generado por el simulador es **simulado** y no debe presentarse como medición real.
 
 ---
 
-## 👥 Asignación de Roles y Responsabilidades
+## 🏗️ Arquitectura
 
-- **Álvaro** (`alvaro/`): **Electrónico 1 (HW / Sensors)** – Ensamblaje de hardware, divisores de tensión 5V/3.3V (HC-SR04), acondicionamiento de celda de carga HX711, filtro de media móvil en C++, fuente de alimentación (5V/5A), PCB perforada, calibración de escala y umbrales de llenado (>85%).
-- **Bryan** (`bryan/`): **Electrónico 2 (Edge AI)** – Entorno ESP32-CAM MB, cámara OV2640, captura de dataset (Edge Impulse), entrenamiento/cuantización INT8 en C++, inferencia local TinyML en serie, pantalla LCD 16x2 I2C e integración de umbrales de confianza (>70%).
-- **Sadith** (`sadith/`): **Telecom 1 (MQTT Network)** – Broker Mosquitto local/nube, arquitectura de tópicos MQTT, políticas QoS, integración de `PubSubClient`, tareas no bloqueantes (`millis()`), `Last Will and Testament` (LWT) y resiliencia de reconexión Wi-Fi.
-- **Maricielo** (`maricielo/`): **Telecom 2 (Cloud Backend)** – Aprovisionamiento de VPS/servidor local, despliegue Docker (Mosquitto + MongoDB), esquemas de colecciones en Mongo (`telemetry_logs`, `classification_history`), API Node.js/FastAPI (bridge MQTT ➔ Mongo) y WebSocket server.
-- **Milagros** (`milagros/`): **Telecom 3 (Full-Stack)** – Diseños UI/UX y wireframes en Figma, maquetación de tarjetas/gráficos estáticos, conexión frontend a WebSockets/API de MongoDB, visualización de métricas en tiempo real y preparación del Pitch de 3 a 5 minutos.
-
----
-
-## 🏗️ Arquitectura del Sistema IoT & Data Pipeline
+Todo el stack corre en local (Docker Compose en una laptop); la demo no depende de internet.
 
 ```text
-[ ENTORNO FÍSICO (NODO ECO PUNTO) ]                                 [ CLOUD & WEB (BACKEND) ]
-                                                                             
-      +-------------------------+                                     +--------------------------+
-      |      EDGE AI NODE       |                                     |      SMART CITY VPS      |
-      |  (ESP32-CAM MB Base)    |          MQTT (WiFi)                |                          |
-[O]===| OV2640 Camera           |===========================\         |  +--------------------+  |
-      | TinyML (Edge Impulse)   |                           |         |  | MQTT Broker (QoS 1)|  |
-      | LCD 16x2 I2C (Local)    |                           |========>|  | (Mosquitto/EMQX)   |  |
-      +-------------------------+                           |         |  +---------+----------+  |
-                                                            |         |            |             |
-      +-------------------------+                           |         |  +---------v----------+  |
-      |    TELEMETRY NODE       |          MQTT (WiFi)      |         |  |   Ingestion API    |  |
-      |       (ESP32)           |                           |         |  | (FastAPI/Node.js)  |  |
-      | HC-SR04 (Ultrasonico)   |===========================/         |  +----+----------+----+  |
-      | HX711 + Celdas de Carga |                                     |       |          |       |
-      | Filtro de Media Móvil   |                                     | +-----v---+ +----v-----+ |
-      | Fuente 5V 5A (Estable)  |                                     | | MongoDB | | WebSocket| |
-      +-------------------------+                                     | |(Atlas/  | |  Server  | |
-                                                                      | | Local)  | |          | |
-                                                                      | +---------+ +----+-----+ |
-                                                                      +------------------|-------+
-                                                                                         | 
-                                                                               [ PRESENTATION ]
-                                                                      +------------------v-------+
-                                                                      |   DASHBOARD WEB (UI)     |
-                                                                      | (React / Streamlit)      |
-                                                                      +--------------------------+
+[ESP32-CAM: visión + LCD] --MQTT (QoS 0)--+
+                                          +--> [Mosquitto] --> [Backend FastAPI] --> [MongoDB]
+[ESP32: HX711 + HC-SR04]  --MQTT (QoS 0)--+   (usuario y        (correlación            
+                                               contraseña)       visión + peso)
+                                                                       |
+                                                             REST + WebSocket
+                                                                       |
+                                                               [Dashboard web]
+```
 
-## 📅 Hoja de Ruta de Desarrollo (4 Semanas) 
-
-### 🔹 Semana 1: Arquitectura, Adquisición de Datasets y Pruebas de Concepto (PoC)
-- **Álvaro:** Ensamblar protoboard del ESP32 estándar. Implementar divisores de tensión para lecturas lógicas de 5V a 3.3V (HC-SR04). Verificar lecturas RAW del HX711. Integrar y probar fuente de poder de 5V 5A (tipo adaptador).
-- **Bryan:** Configurar IDE con la plataforma base ESP32-CAM MB (conexión directa por micro-USB). Habilitar cámara OV2640 y recopilar dataset de basura usando Edge Impulse Data Forwarder.
-- **Sadith:** Levantar broker Mosquitto en red local/nube. Diseñar árbol de tópicos MQTT y definir políticas QoS.
-- **Maricielo:** Aprovisionar VPS o entorno local. Desplegar contenedores Docker (Broker MQTT y MongoDB). Diseñar los esquemas de colecciones en Mongo (`telemetry_logs`, `classification_history`).
-- **Milagros:** Diseñar wireframes (Figma) del dashboard enfocado en visualización de datos extraídos desde MongoDB.
-
-### 🔹 Semana 2: Entrenamiento del Modelo AI, Ensamblaje de Hardware y Backend
-- **Álvaro:** Migrar de protoboard a PCB perforada. Programar script en C++ con filtro de media móvil y rutina de tara.
-- **Bryan:** Entrenar modelo en la nube (Edge Impulse). Aplicar cuantización INT8 y exportarlo como librería C++. Desplegar el código en la ESP32-CAM y probar inferencia por puerto serial.
-- **Sadith:** Integrar librería `PubSubClient`. Implementar rutinas no bloqueantes con `millis()` y configurar el Last Will and Testament (LWT) para health-checks.
-- **Maricielo:** Desarrollar API (Node.js/FastAPI) que actúe como puente: se suscribe al broker MQTT y ejecuta operaciones `insertOne()` y `find()` en MongoDB de manera asíncrona.
-- **Milagros:** Maquetar componentes estáticos del dashboard (tarjetas de estado, gráficos de barras).
-
-### 🔹 Semana 3: Integración de Sistemas (Nodos ESP32 + Nube) y Calibración
-- **Álvaro:** Integrar sensores en el chasis. Calibrar factor de escala del HX711. Ajustar umbrales de "Tacho Lleno" (>85% volumen).
-- **Bryan:** Conectar pantalla LCD 16x2 vía I2C a la ESP32-CAM. Programar lógica C++ para reflejar instrucción al usuario ("Plástico detectado") post-inferencia.
-- **Sadith:** Establecer comunicación bidireccional estable vía Wi-Fi, asegurando que los fallos de lectura en MicroSD sean irrelevantes al derivar toda la data a la nube.
-- **Maricielo:** Implementar servidor WebSocket puenteado a MongoDB/Broker para pushing en tiempo real hacia el frontend (sin necesidad de recargar la página).
-- **Milagros:** Conectar frontend a la API/WebSockets. Consultar colecciones de MongoDB para poblar gráficos históricos de recolección mensual.
-
-### 🔹 Semana 4: Desarrollo del Dashboard, Pruebas de Estrés y Preparación del Pitch
-- **Álvaro & Bryan:** Pruebas de borde: variaciones de iluminación para la OV2640, confirmación de voltajes estables y ajuste de umbrales de confianza (>70%) para evitar falsos positivos. Gestión de cableado.
-- **Sadith & Maricielo:** Pruebas de resiliencia Wi-Fi. Verificar reconexión automática y asegurar que el driver de MongoDB en el backend maneje correctamente los picos de ingesta de datos.
-- **Milagros:** Pulido UI/UX. Ensayos cronometrados del pitch (3-5 minutos).
+- **Contratos** (tópicos, JSON, colecciones, REST y WebSocket): [`docs/contratos.md`](docs/contratos.md). Es la fuente de verdad: cualquier cambio se hace ahí y sube la versión.
+- **Correlación:** cada `vision/evento` se une con el siguiente `peso/evento` dentro de una ventana de 8 s y genera un depósito (`deposits`) con clase y kg.
+- **QoS 0:** PubSubClient solo publica en QoS 0; la pérdida se compensa con `event_id` único por evento y deduplicación en el backend.
 
 ---
 
-## 🎯 Módulos Demostrables Core (Demo Day)
+## 🚀 Puesta en marcha
 
-1. **Inferencia Edge en Tiempo Real (Demo Local):** El juez aproxima un envase a la cámara. En fracciones de segundo, la rutina TinyML procesa la imagen usando solo RAM y PSRAM, mostrando "PLÁSTICO" en el LCD (latencia cercana a cero, sin depender de red).
-2. **Sincronización Cloud con MongoDB (Data Pipeline):** Al clasificar y depositar el objeto, ambos ESP32 publican su telemetría. La API captura esto e inserta un nuevo documento en MongoDB. El Dashboard consulta la base de datos y actualiza las gráficas web en < 1 segundo.
-3. **Resiliencia y Health-Checks:** Si el módulo pierde Wi-Fi, no se bloquea. Cuando la red vuelve, el sistema se reconecta automáticamente, garantizando que el flujo de datos hacia MongoDB se retome sin resetear hardware.
+Requisitos: Docker con Compose.
+
+```bash
+# 1. Credenciales MQTT (el archivo .env no se sube al repo)
+cp .env.example .env          # en PowerShell: Copy-Item .env.example .env
+#    edita .env y escribe una MQTT_PASSWORD propia
+
+# 2. Levanta Mosquitto + MongoDB + backend
+docker compose up --build
+
+# 3. Comprueba que todo responde
+curl http://localhost:8000/api/v1/salud
+#    {"status":"ok","mongo":"ok","mqtt":"ok","indices":"ok"}
+```
+
+- **Ver eventos en vivo:** abre `tools/ws_test.html` en el navegador (se conecta a `ws://localhost:8000/ws/tacho`).
+- **Sin hardware:** `python tools/simular_nodos.py` publica telemetría, visión y peso según el contrato (usa `MQTT_USER` y `MQTT_PASSWORD` del entorno, o `--user` y `--password`). Opciones: `--depositos`, `--vol-por-deposito` (para llegar a la alerta de llenado), `--manual` (Plan B), `--sin-vision`, `--retiro`.
+- **Backend fuera de Docker:** `pip install -r requirements.txt` y `uvicorn app:app --env-file .env`. La app no lee `.env` por sí sola; sin `--env-file` usa los valores por defecto.
+- **CORS:** si el dashboard no corre en `http://localhost:3000`, ajusta `CORS_ORIGINS` en `.env` (varios orígenes separados por comas).
+- **Los nodos ESP32** necesitan la IP fija de la laptop (reserva una IP en el router) y el puerto 1883 abierto en su firewall.
+
+### Pruebas
+
+```bash
+pip install -r requirements-dev.txt
+python -m unittest discover tests        # o: pytest
+```
+
+Firmware (lógica del nodo de visión, sin necesidad de la placa):
+
+```bash
+cd bryan/ecotacho-ai-node
+g++ -std=gnu++11 -Wall -Wextra -I include extras/test_evento.cpp -o /tmp/test_evento && /tmp/test_evento
+```
+
+Para compilar el firmware con PlatformIO, copia `bryan/ecotacho-ai-node/include/secrets.example.h` como `include/secrets.h` y completa tus datos (`secrets.h` está en `.gitignore`).
 
 ---
 
-## 📁 Estructura del Repositorio
+## 📁 Estructura del repositorio
 
 ```text
-├── alvaro/           # Sensores, PCB, HX711, HC-SR04 y alimentación (Electrónico 1)
-├── bryan/            # ESP32-CAM, TinyML (INT8), OV2640 e LCD 16x2 (Electrónico 2)
-├── maricielo/        # Docker, MongoDB, API Node.js/FastAPI y WebSockets (Telecom 2)
-├── milagros/         # Figma, UI/UX Frontend, WebSockets client y Pitch (Telecom 3)
-├── sadith/           # MQTT Broker Mosquitto, PubSubClient, LWT y Wi-Fi (Telecom 1)
-├── data/             # Datasets de prueba locales y logs (excluidos por .gitignore)
-├── .gitignore        # Reglas de exclusión de binarios, .env y temporales
-├── app.py            # Servidor / API de integración local
-└── requirements.txt  # Dependencias del proyecto
+├── app.py                   Backend: ingesta MQTT, correlación, REST y WebSocket
+├── logica.py                Lógica pura (validación, correlador, histéresis)
+├── tests/                   Pruebas de la lógica y del flujo completo
+├── docs/contratos.md        Contratos técnicos (v1.7)
+├── docker-compose.yml       Mosquitto + MongoDB + backend
+├── docker/mosquitto/        Configuración del broker (con autenticación)
+├── tools/                   ws_test.html (cliente WebSocket) y simular_nodos.py
+├── bryan/ecotacho-ai-node/  Firmware del nodo de visión (ESP32-CAM, PlatformIO)
+├── alvaro/ maricielo/ milagros/ sadith/    Carpetas reservadas (vacías)
+├── data/                    Datos de ejemplo y exportes de pruebas
+├── .env.example             Variables de entorno de ejemplo (sin secretos)
+└── requirements.txt         Dependencias del backend (requirements-dev.txt: pruebas)
+```
+
+El backend vive en la raíz del repositorio.
+
+---
+
+## 🔒 Privacidad y límites
+
+- La cámara apunta solo al interior del tacho; **no se guardan ni se transmiten imágenes**, solo la etiqueta de la clase.
+- Límites declarados: un objeto a la vez; clasificación solo con la iluminación del chasis; el volumen es una estimación.
+- El repositorio es público: nunca subir SSID, contraseñas ni claves (`.env` y `secrets.h` están en `.gitignore`).
+
+---
+
+## 🙏 Reconocimientos y herramientas de terceros
+
+FastAPI, Uvicorn, Motor/PyMongo, MongoDB, Eclipse Mosquitto, paho-mqtt, PlatformIO, PubSubClient, ArduinoJson y Edge Impulse (TinyML).
+
+## 🤖 Declaración de uso de IA
+
+Se usó IA (Claude, Gemini) como apoyo en planificación, redacción y código; el equipo verificó los resultados. El modelo TinyML del nodo de visión (Edge Impulse) está en desarrollo: si se incorpora al producto, se declarará aquí.

@@ -1,13 +1,24 @@
+# Stack local de EcoTacho SM. Requiere un archivo .env (copia .env.example y completa MQTT_USER/MQTT_PASSWORD).
 services:
   mosquitto:
     image: eclipse-mosquitto:2.0
     container_name: ecotacho_mosquitto
     restart: always
     ports:
-      - "1883:1883"
+      - "1883:1883"   # los ESP32 se conectan por la red local; el broker exige usuario y contraseña
+    environment:
+      - MQTT_USER=${MQTT_USER:?Define MQTT_USER en .env}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:?Define MQTT_PASSWORD en .env}
     volumes:
       - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf
       - mosquitto_data:/mosquitto/data
+    # Crea el archivo de contraseñas dentro del contenedor y luego arranca el broker.
+    # El chown es imprescindible: Mosquitto baja de privilegios al usuario "mosquitto" antes de leer
+    # el archivo y, si sigue siendo de root con permisos 0600, falla con "Unable to open pwfile".
+    command: >
+      sh -c 'mosquitto_passwd -b -c /mosquitto/config/passwd "$$MQTT_USER" "$$MQTT_PASSWORD"
+      && chown mosquitto:mosquitto /mosquitto/config/passwd
+      && exec mosquitto -c /mosquitto/config/mosquitto.conf'
 
   mongodb:
     image: mongo:7.0
@@ -33,7 +44,10 @@ services:
       - MONGO_URI=mongodb://mongodb:27017
       - MQTT_BROKER=mosquitto
       - MQTT_PORT=1883
-      - CORS_ORIGINS=http://localhost:3000
+      - MQTT_USER=${MQTT_USER:?Define MQTT_USER en .env}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:?Define MQTT_PASSWORD en .env}
+      # Orígenes del dashboard separados por comas (ej. http://localhost:3000,http://localhost:5173)
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
     depends_on:
       mosquitto:
         condition: service_started

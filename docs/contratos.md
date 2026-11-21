@@ -1,9 +1,9 @@
-# EcoTacho SM — Contratos Técnicos e Interfaces (v1.6)
+# EcoTacho SM — Contratos Técnicos e Interfaces (v1.7)
 
 | Campo | Valor |
 |---|---|
-| Versión | 1.6 (borrador) |
-| Fecha | 18-nov-2026 |
+| Versión | 1.7 (borrador) |
+| Fecha | 20-nov-2026 |
 | Autor | Bryan |
 | Estado | Borrador; los puntos marcados **(propuesta)** son decisiones de diseño ajustables |
 
@@ -30,6 +30,8 @@ Identificador de tacho por defecto: `tacho-unmsm-01`
 | `ecotacho/{id}/estado/{nodo}` | Nodo → Broker | LWT / estado, *retained* |
 
 Los eventos usan QoS 0 (PubSubClient); la pérdida se compensa con `event_id` único y deduplicación en el backend.
+
+**Acceso al broker:** Mosquitto corre con `allow_anonymous false`; nodos y backend se conectan con usuario y contraseña (`MQTT_USER` / `MQTT_PASSWORD` del archivo `.env`, que no se sube al repo; en el firmware van en `include/secrets.h`). Cada cliente usa un `client_id` distinto: `tacho01-sensores` y `tacho01-vision` en los nodos; el backend genera uno único en cada arranque (o se fija con `MQTT_CLIENT_ID`). Dos clientes con el mismo `client_id` se expulsan entre sí del broker.
 
 ---
 
@@ -100,7 +102,7 @@ El nodo publica solo cuando el peso se estabiliza y el cambio supera el umbral d
 
 Payload en **texto plano**, sin JSON: `online` u `offline`. Mensaje *retained*; `offline` lo publica el broker como LWT.
 
-Los mensajes retenidos que el broker repite al reconectar el backend actualizan `estado`, pero **no** `last_seen`: solo un mensaje recibido en vivo lo actualiza. Si el estado de un nodo se conoce únicamente por un mensaje retenido, `last_seen` es `null`. Un retenido se difunde por WebSocket solo si cambia el estado. Los demás tópicos no deben publicarse como retained; el backend ignora los que lleguen así.
+Los mensajes retenidos que el broker repite al reconectar el backend actualizan `estado`, pero **no** `last_seen`: solo un mensaje recibido en vivo lo actualiza. Si el estado de un nodo se conoce únicamente por un mensaje retenido, `last_seen` es `null`. Un retenido se difunde por WebSocket solo si cambia el estado; un mensaje de estado recibido **en vivo** se difunde siempre (actualiza `last_seen`). Los demás tópicos no deben publicarse como retained; el backend ignora los que lleguen así.
 
 ---
 
@@ -112,9 +114,10 @@ Los mensajes retenidos que el broker repite al reconectar el backend actualizan 
    * Visión + peso en ventana → `deposits` con `clase` y `delta_kg`; la visión queda `correlacionado`.
    * Peso sin visión previa → `deposits` con `clase: "sin_clasificar"`.
    * Visión sin peso tras 8 s → `classification_events` con `estado_correlacion: "sin_peso"`.
+   * La cola de visiones pendientes vive en memoria: al arrancar, el backend marca como `sin_peso` toda visión que haya quedado `pendiente` en MongoDB antes del reinicio.
    * Visión con `no_seguro` → se correlaciona normalmente y el depósito queda con `clase: "no_seguro"`.
 4. **Peso negativo (propuesta):** no crea depósito; se registra en `telemetry_logs` con `evento: "retiro"`.
-5. **Deduplicación:** un `event_id` ya procesado se ignora (índices únicos, sección 4).
+5. **Deduplicación:** un `event_id` ya procesado se ignora (índices únicos, sección 4). Vale también para los eventos de peso negativo (`retiro`), que se guardan en `telemetry_logs`.
 6. **Validación:** un mensaje con JSON malformado o campos fuera de rango se descarta y se registra en el log; no detiene el servicio.
 7. **Timestamp:** el backend inyecta `received_at` (UTC, ISO-8601) en todo documento guardado.
 
@@ -135,6 +138,7 @@ En `deposits` con `clase: "sin_clasificar"`, `event_id_vision` y `fuente` son `n
 
 Índices:
 * Todas: `(tacho_id, received_at)`.
+* `telemetry_logs.event_id`: único **parcial** (solo cuando es texto; la telemetría normal no lo lleva).
 * `classification_events.event_id`: **único**.
 * `deposits.event_id_peso`: **único**.
 * `deposits.event_id_vision`: único **parcial** (solo cuando no es nulo; en `sin_clasificar` es nulo).
@@ -208,8 +212,9 @@ Códigos HTTP: 200; 400 con `codigo: "parametro_invalido"`; 404 con `codigo: "ta
 
 ### `GET /api/v1/salud`
 ```json
-{ "status": "ok", "mongo": "ok", "mqtt": "ok" }
+{ "status": "ok", "mongo": "ok", "mqtt": "ok", "indices": "ok" }
 ```
+`indices` es `"error"` si algún índice de la sección 4 no se pudo crear (el detalle queda en el log del backend); en ese caso `status` es `"degradado"` y la ingesta continúa sin esa garantía de unicidad.
 
 ---
 
@@ -223,7 +228,7 @@ Al conectarse, el servidor envía **primero** un `estado_nodo` por cada nodo (`s
 
 * `telemetria`: por cada mensaje de telemetría (cada 5 s), con `alerta_llenado` calculada por el backend.
 * `deposito`: por cada depósito creado, incluidos los `sin_clasificar` (con `fuente: null`).
-* `estado_nodo`: por cada cambio de estado de un nodo (incluye el LWT `offline`).
+* `estado_nodo`: por cada mensaje de estado recibido en vivo (actualiza `last_seen`; incluye el LWT `offline`) y por cada mensaje retenido que cambie el estado de un nodo.
 * `alerta_llenado`: solo cuando la alerta **cambia** (se activa en 85 % o se limpia en 70 %); se envía justo después de la `telemetria` que la provocó. No se envía al conectarse: el estado vigente viaja en el campo `alerta_llenado` de la telemetría inicial.
 
 Si MongoDB no está disponible al conectarse, el servidor cierra con el código `1011`. Si un cliente es lento y su cola de 100 mensajes se llena, los mensajes nuevos se descartan para ese cliente.
@@ -254,6 +259,7 @@ Si MongoDB no está disponible al conectarse, el servidor cierra con el código 
 ## 7. Control de cambios
 
 * Cualquier cambio de un tópico, un campo o un endpoint se hace en este archivo, con una línea en el registro de cambios y subiendo la versión.
+* **v1.7:** broker con autenticación obligatoria y `client_id` únicos; los retiros se deduplican por `event_id` (índice único parcial en `telemetry_logs`); las visiones `pendiente` huérfanas pasan a `sin_peso` al arrancar el backend; `/api/v1/salud` agrega `indices`; se corrige la descripción de `estado_nodo` (se envía con cada mensaje de estado en vivo, no solo ante cambios).
 * **v1.6:** la alerta de llenado se guarda en `telemetry_logs` (sobrevive a reinicios) y se difunde el evento WebSocket `alerta_llenado` cuando cambia.
 * **v1.5:** los mensajes de estado retenidos no actualizan `last_seen`; el backend ignora retenidos en tópicos que no son de estado.
 * **v1.4:** WebSocket implementado: parámetro `tacho_id`, mensajes iniciales con `desconocido`, eventos que se difunden y cierre `1011`.

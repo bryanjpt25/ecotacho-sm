@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -16,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import ConnectionFailure, DuplicateKeyError, PyMongoError
 
 from logica import (
     Correlador,
@@ -35,6 +36,17 @@ from logica import (
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MQTT_BROKER = os.getenv("MQTT_BROKER", "localhost")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
+MQTT_USER = os.getenv("MQTT_USER", "")
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD", "")
+
+
+def nuevo_client_id():
+    """Un client_id fijo haría que dos instancias del backend se expulsen del broker en bucle."""
+    return os.getenv("MQTT_CLIENT_ID") or f"ecotacho-backend-{uuid.uuid4().hex[:6]}"
+
+
+MQTT_CLIENT_ID = nuevo_client_id()
+API_VERSION = "1.7.0"  # misma versión que docs/contratos.md
 DEFAULT_TACHO_ID = os.getenv("DEFAULT_TACHO_ID", "tacho-unmsm-01")
 CORS_ORIGINS = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 
@@ -56,7 +68,12 @@ class Conexiones:
         self._por_tacho.setdefault(tacho_id, set()).add(cola)
 
     def quitar(self, tacho_id, cola):
-        self._por_tacho.get(tacho_id, set()).discard(cola)
+        clientes = self._por_tacho.get(tacho_id)
+        if clientes is None:
+            return
+        clientes.discard(cola)
+        if not clientes:
+            del self._por_tacho[tacho_id]
 
     def difundir(self, tacho_id, tipo, data):
         for cola in list(self._por_tacho.get(tacho_id, ())):
@@ -71,16 +88,19 @@ conexiones = Conexiones()
 loop = None
 cola = None
 indices_listos = None
+indices_con_error = []  # índices que no se pudieron crear (se muestra en /api/v1/salud)
 
 # --- MQTT (corre en el hilo de paho; solo encola mensajes hacia asyncio) ---------------
-mqtt_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="backend_service")
+mqtt_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=MQTT_CLIENT_ID)
+if MQTT_USER:  # el broker del Compose exige usuario y contraseña (allow_anonymous false)
+    mqtt_client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
     if reason_code.is_failure:
-        print(f"[MQTT] Conexión rechazada: {reason_code}")
+        print(f"[MQTT] Conexión rechazada: {reason_code} (revisa MQTT_USER y MQTT_PASSWORD)")
         return
-    print("[MQTT] Conectado al broker")
+    print(f"[MQTT] Conectado al broker como {MQTT_CLIENT_ID}")
     client.subscribe("ecotacho/#")  # se re-suscribe en cada reconexión
 
 
@@ -106,26 +126,57 @@ mqtt_client.on_message = on_message
 
 
 # --- Persistencia ---------------------------------------------------------------------
+_STR = {"$type": "string"}
+INDICES = [
+    # (colección, claves, opciones)
+    ("telemetry_logs", [("tacho_id", 1), ("received_at", 1)], {}),
+    ("telemetry_logs", "event_id", {"unique": True, "partialFilterExpression": {"event_id": _STR}}),
+    ("classification_events", [("tacho_id", 1), ("received_at", 1)], {}),
+    ("classification_events", "event_id", {"unique": True}),
+    ("deposits", [("tacho_id", 1), ("received_at", 1)], {}),
+    ("deposits", "event_id_peso", {"unique": True}),
+    ("deposits", "event_id_vision", {"unique": True, "partialFilterExpression": {"event_id_vision": _STR}}),
+    ("node_status", [("tacho_id", 1), ("nodo", 1)], {"unique": True}),
+]
+
+
 async def preparar_indices():
+    """Crea los índices. Reintenta solo si MongoDB no responde; cualquier otro error se muestra completo."""
     while True:
+        fallidos = []
         try:
-            await db.telemetry_logs.create_index([("tacho_id", 1), ("received_at", 1)])
-            await db.classification_events.create_index([("tacho_id", 1), ("received_at", 1)])
-            await db.classification_events.create_index("event_id", unique=True)
-            await db.deposits.create_index([("tacho_id", 1), ("received_at", 1)])
-            await db.deposits.create_index("event_id_peso", unique=True)
-            await db.deposits.create_index(
-                "event_id_vision",
-                unique=True,
-                partialFilterExpression={"event_id_vision": {"$type": "string"}},
-            )
-            await db.node_status.create_index([("tacho_id", 1), ("nodo", 1)], unique=True)
-            indices_listos.set()
-            print("[Mongo] Índices listos")
-            return
-        except Exception as e:
+            for coleccion, claves, opciones in INDICES:
+                try:
+                    await db[coleccion].create_index(claves, **opciones)
+                except ConnectionFailure:
+                    raise
+                except PyMongoError as e:  # p. ej. datos duplicados que impiden un índice único
+                    fallidos.append(f"{coleccion}:{claves}")
+                    print(f"[Mongo] ERROR creando el índice {coleccion} {claves}: {e}")
+        except ConnectionFailure as e:
             print(f"[Mongo] Esperando a MongoDB: {e}")
             await asyncio.sleep(3)
+            continue
+        except Exception as e:
+            print(f"[Mongo] Error inesperado preparando índices: {e!r}")
+            await asyncio.sleep(10)
+            continue
+        indices_con_error[:] = fallidos
+        indices_listos.set()
+        if fallidos:
+            print(f"[Mongo] Índices listos CON ERRORES ({len(fallidos)}): la ingesta sigue, sin esas garantías")
+        else:
+            print("[Mongo] Índices listos")
+        return
+
+
+async def limpiar_pendientes_huerfanos():
+    """La cola de correlación vive en memoria: tras un reinicio, toda visión 'pendiente' quedó huérfana."""
+    r = await db.classification_events.update_many(
+        {"estado_correlacion": "pendiente"}, {"$set": {"estado_correlacion": "sin_peso"}}
+    )
+    if r.modified_count:
+        print(f"[Correlación] {r.modified_count} visión(es) pendiente(s) de antes del reinicio marcadas sin_peso")
 
 
 async def expirar_vencidos():
@@ -170,18 +221,25 @@ async def procesar_peso(tacho_id, d, recibido):
     await expirar_vencidos()
     delta = float(d["delta_kg"])
     if delta < 0:  # retiro o vaciado: no crea depósito
-        await db.telemetry_logs.insert_one(
-            {
-                "tacho_id": tacho_id,
-                "volumen_pct": None,
-                "peso_total_kg": d["peso_total_kg"],
-                "uptime_ms": d["uptime_ms"],
-                "evento": "retiro",
-                "delta_kg": delta,
-                "event_id": d["event_id"],
-                "received_at": recibido,
-            }
-        )
+        if await db.telemetry_logs.find_one({"event_id": d["event_id"]}, {"_id": 1}):
+            print(f"[Ingesta] {d['event_id']} duplicado: ignorado")
+            return
+        try:
+            await db.telemetry_logs.insert_one(
+                {
+                    "tacho_id": tacho_id,
+                    "volumen_pct": None,
+                    "peso_total_kg": d["peso_total_kg"],
+                    "uptime_ms": d["uptime_ms"],
+                    "evento": "retiro",
+                    "delta_kg": delta,
+                    "event_id": d["event_id"],
+                    "received_at": recibido,
+                }
+            )
+        except DuplicateKeyError:
+            print(f"[Ingesta] {d['event_id']} duplicado en índices: ignorado")
+            return
         print(f"[Ingesta] retiro {d['event_id']} ({delta} kg)")
         return
     if delta == 0:
@@ -328,6 +386,10 @@ async def procesar(topic, raw, retenido=False):
 async def trabajador():
     """Único consumidor de la cola: procesa los mensajes uno por uno (sin condiciones de carrera)."""
     await indices_listos.wait()
+    try:
+        await limpiar_pendientes_huerfanos()
+    except PyMongoError as e:
+        print(f"[Correlación] No se pudo limpiar pendientes huérfanos: {e}")
     while True:
         topic, raw, retenido = await cola.get()
         try:
@@ -363,14 +425,14 @@ async def lifespan(app):
     except Exception as e:
         print(f"[Startup] No se pudo iniciar el cliente MQTT: {e}")
     yield
-    mqtt_client.loop_stop()
     mqtt_client.disconnect()
+    mqtt_client.loop_stop()
     for t in tareas:
         t.cancel()
     mongo_client.close()
 
 
-app = FastAPI(title="EcoTacho SM Backend", version="1.4.0", lifespan=lifespan)
+app = FastAPI(title="EcoTacho SM Backend", version=API_VERSION, lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -387,10 +449,12 @@ async def salud():
     except Exception:
         mongo = "error"
     mqtt_estado = "ok" if mqtt_client.is_connected() else "error"
+    indices = "error" if indices_con_error else "ok"
     return {
-        "status": "ok" if mongo == "ok" and mqtt_estado == "ok" else "degradado",
+        "status": "ok" if mongo == "ok" and mqtt_estado == "ok" and indices == "ok" else "degradado",
         "mongo": mongo,
         "mqtt": mqtt_estado,
+        "indices": indices,
     }
 
 

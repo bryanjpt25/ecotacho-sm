@@ -3,16 +3,17 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Entornos virtuales (Virtual Environments)
+# Entornos virtuales
 venv/
 .venv/
 env/
-.env/
 ENV/
 
-# Variables secretas y credenciales
+# Variables secretas y credenciales (el repo es público: nunca subir SSID, contraseñas ni claves)
 .env
 secrets.json
+secrets.h
+**/secrets.h
 
 # Configuración de IDEs
 .vscode/
@@ -21,6 +22,7 @@ secrets.json
 # Registros y base de datos temporales
 *.log
 *.sqlite3
+.pytest_cache/
 
 # Archivos del sistema
 .DS_Store
@@ -34,8 +36,8 @@ desktop.ini
 data/raw/*
 !data/.gitkeep
 
+# PlatformIO
 .pio/
-.env
-rama.zip
+
+# Paquetes comprimidos
 *.zip
-__pycache__/
