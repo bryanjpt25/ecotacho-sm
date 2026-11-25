@@ -61,14 +61,18 @@ python -m unittest discover tests        # o: pytest
 (cd dashboard && npm install && npm test)    # pruebas del dashboard (Node 18.17 o superior)
 ```
 
-Firmware (lógica del nodo de visión, sin necesidad de la placa):
+Firmware (lógica de los nodos, sin necesidad de la placa):
 
 ```bash
 cd bryan/ecotacho-ai-node
 g++ -std=gnu++11 -Wall -Wextra -I include extras/test_evento.cpp -o /tmp/test_evento && /tmp/test_evento
+
+cd ../ecotacho-sensor-node
+g++ -std=gnu++11 -Wall -Wextra -I include extras/test_sensores.cpp -o /tmp/test_sensores && /tmp/test_sensores
+/tmp/test_sensores --json | python extras/validar_json.py   # mensajes validados con el backend real
 ```
 
-Para compilar el firmware con PlatformIO, copia `bryan/ecotacho-ai-node/include/secrets.example.h` como `include/secrets.h` y completa tus datos (`secrets.h` está en `.gitignore`).
+Para compilar un firmware con PlatformIO, copia el `include/secrets.example.h` de su carpeta como `include/secrets.h` y completa tus datos (`secrets.h` está en `.gitignore`). El nodo de sensores **no publica hasta calibrarlo**: sigue [`bryan/ecotacho-sensor-node/README.md`](bryan/ecotacho-sensor-node/README.md).
 
 ---
 
@@ -84,6 +88,7 @@ Para compilar el firmware con PlatformIO, copia `bryan/ecotacho-ai-node/include/
 ├── dashboard/               Dashboard web (Next.js): tarjetas, gauge, gráficos e historial
 ├── tools/                   ws_test.html (cliente WebSocket) y simulador/ (nodos simulados)
 ├── bryan/ecotacho-ai-node/  Firmware del nodo de visión (ESP32-CAM, PlatformIO)
+├── bryan/ecotacho-sensor-node/  Firmware del nodo de sensores (ESP32, HX711 + HC-SR04)
 ├── alvaro/ maricielo/ milagros/ sadith/    Carpetas reservadas (vacías)
 ├── data/                    Datos de ejemplo y exportes de pruebas
 ├── .env.example             Variables de entorno de ejemplo (sin secretos)

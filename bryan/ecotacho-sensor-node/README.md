@@ -1,0 +1,74 @@
+# Nodo de sensores (ESP32 · HX711 + HC-SR04)
+
+Mide el **peso** (celda de carga + HX711) y el **nivel de llenado** (ultrasonido HC-SR04) y lo publica por MQTT según [`docs/contratos.md`](../../docs/contratos.md):
+
+| Tópico | Cuándo |
+|---|---|
+| `ecotacho/{id}/peso/evento` | El peso lleva ≥ 2 s estable y cambió más que el umbral (positivo = depósito, negativo = retiro) |
+| `ecotacho/{id}/telemetria` | Cada 5 s: `volumen_pct` y `peso_total_kg` |
+| `ecotacho/{id}/estado/sensores` | `online` al conectar; `offline` (LWT, retenido) si el nodo cae |
+
+> **El nodo no publica nada hasta calibrarlo** (balanza y nivel). Es intencional: sin calibrar no hay un peso ni un volumen que valga la pena enviar, y no se inventan datos. El monitor serial avisa qué falta.
+
+## Conexiones (guía técnica, sección 4)
+
+| ESP32 | Componente | Nota |
+|---|---|---|
+| GPIO 32 / GPIO 33 | HX711 DT / SCK | HX711 alimentado a **3.3 V** (así su salida es de 3.3 V) |
+| GPIO 25 | HC-SR04 TRIG | |
+| GPIO 26 | HC-SR04 ECHO | **Siempre por divisor**: 1 kΩ en serie + 2 kΩ a GND. El HC-SR04 saca 5 V y sin divisor se quema el pin |
+| GPIO 27 | LED de estado | Fijo = conectado a MQTT; parpadeo = sin conexión |
+| 5 V / GND | HC-SR04 | GND común con el ESP32 y el HX711 |
+
+Recomendaciones: HX711 lejos de la antena Wi-Fi, cables cortos, capacitor de desacople (10–100 µF), y la celda apoyada solo en su estructura (el roce con paredes falsea el peso). No uses los GPIO 6–11 ni los pines de arranque (0, 2, 12, 15) para señales críticas.
+
+## Compilar y cargar
+
+1. Copia `include/secrets.example.h` como `include/secrets.h` y completa Wi-Fi, IP de la laptop con el broker, y el usuario y contraseña MQTT de tu `.env`. `secrets.h` está en `.gitignore`.
+2. Con PlatformIO: `pio run -t upload` y `pio device monitor` (115200).
+
+## Calibración (una vez; se guarda en la memoria flash y sobrevive a los reinicios)
+
+Abre el monitor serial y escribe una letra + Enter. `h` muestra la ayuda y `p` el estado.
+
+1. **Tara.** Tacho vacío y nada sobre la celda: `t`.
+2. **Escala.** Pon un peso conocido sobre la balanza (cuanto más cercano al uso real, mejor) y escribe `c 0.500` (los kg del patrón). Retíralo en los 30 s siguientes: durante ese tiempo el nodo no publica eventos de peso.
+3. **Ruido y umbral.** Balanza vacía y quieta: `r` mide 10 s y sugiere un umbral. Compruébalo con un objeto liviano real que quieras detectar y fíjalo con `u 0.030` (el valor que decidas). *El 0.030 kg por defecto es un valor provisional, no una medición.*
+4. **Nivel.** Con el sensor instalado en la tapa y el tacho vacío: `v`. Luego deja el obstáculo a la altura de «lleno» (o llena el tacho hasta ese nivel) y escribe `l`. Debe haber al menos 5 cm de diferencia y `d_lleno` no puede ser menor a 2 cm.
+5. Comprueba con `p`: ambos deben decir «calibrado» y empezará la telemetría.
+6. Anota en `docs/` el factor de escala, `d_vacio`, `d_lleno` y el umbral finales.
+
+`x` borra la calibración guardada.
+
+## Cómo decide
+
+| Parámetro | Valor | Origen |
+|---|---|---|
+| Estabilidad del peso | ≥ 2 s | Contrato §2.2 |
+| Umbral de depósito | **medido en calibración** (provisional 0.030 kg) | Guía técnica: «a medir, no a suponer» |
+| Banda de estabilidad | umbral / 2 | Mía: una muestra fuera de la banda reinicia la espera (así no se publica en el golpe ni en el rebote) |
+| Peso | ~10 muestras/s, media móvil de 5 | Guía técnica |
+| Volumen | 2 muestras/s, mediana de 5 + media móvil de 3 | Guía técnica |
+| Telemetría | cada 5 s; el peso enviado es el último valor estable | Contrato §2.3 |
+
+`volumen_pct = (d_vacio − d) / (d_vacio − d_lleno) × 100`, limitado a 0–100. Si el HC-SR04 deja de dar lecturas válidas (10 seguidas, 5 s), no se publica telemetría y el dashboard avisará de datos obsoletos.
+
+## Limitaciones conocidas
+
+- **Arranca con el tacho vacío.** La tara se hace en cada arranque. Si el nodo se reinicia con residuos dentro, los cuenta como cero.
+- **Deriva de la celda.** Una deriva lenta (por temperatura, por ejemplo) acaba cruzando el umbral y se publica como un depósito falso. Hay una prueba que lo documenta (`extras/test_sensores.cpp`). Se mitiga con la tara al arrancar.
+- **QoS 0.** Sin Wi-Fi o sin conexión al broker, el evento se descarta (se avisa por serial); no se reenvía. El peso total sigue bien porque se calcula en el nodo.
+- **Sin compensación de temperatura** en el HC-SR04: error del orden de ±2 % entre 10 y 30 °C. Bolsas blandas o inclinadas pueden dar ecos erráticos (la mediana ayuda).
+
+## Pruebas sin la placa
+
+```bash
+cd bryan/ecotacho-sensor-node
+g++ -std=gnu++11 -Wall -Wextra -I include extras/test_sensores.cpp -o /tmp/test_sensores && /tmp/test_sensores
+/tmp/test_sensores --json | python extras/validar_json.py      # valida los mensajes con el validador REAL del backend
+```
+
+## Estado de verificación
+
+- **Verificado en PC:** la lógica (`include/sensores.h`, 113 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()` y deriva), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
+- **No verificado:** la compilación con PlatformIO para el ESP32, el uso real de las librerías `HX711`, `Preferences` y `PubSubClient`, y cualquier medición física. El umbral, el factor de escala y las distancias solo se conocen midiendo con el hardware.
