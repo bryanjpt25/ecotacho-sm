@@ -104,6 +104,13 @@ struct Calibracion {
   float umbralKg = UMBRAL_PROVISIONAL_KG;  // cambio mínimo de peso que cuenta como depósito
 };
 
+// Un HX711 que no responde (DT flotante o fijo en bajo/alto, módulo sin alimentar) entrega 0 o -1 (todo ceros /
+// todo unos) o los extremos del rango de 24 bits. Con una celda conectada y bien alimentada, la lectura real
+// cae lejos de estos valores; ninguno de ellos es una medición.
+inline bool lecturaHx711Plausible(int32_t cuentas) {
+  return cuentas != 0 && cuentas != -1 && cuentas != 8388607 && cuentas != -8388608;
+}
+
 inline bool factorValido(float f) { return isfinite(f) && fabsf(f) > 1.0f; }
 
 inline float cuentasAKg(float cuentas, const Calibracion& c) {

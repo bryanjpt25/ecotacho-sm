@@ -56,6 +56,8 @@ eco::MediaMovil mediaPeso(5);  // media móvil de 5 muestras (a 10 SPS ≈ 0,5 s
 eco::FiltroDistancia filtroDist;
 eco::GeneradorEventId idsPeso;
 float ultimoCuentas = 0.0f, ultimoKg = 0.0f;
+uint32_t ultimaLecturaHx = 0, ultimoAvisoHx = 0;  // última lectura REAL del HX711 (no 0 / -1 / saturada)
+bool hxVisto = false;
 
 bool pesoCalibrado() { return eco::factorValido(cal.factor); }
 bool distanciaCalibrada() { return eco::distanciasValidas(cal.dVacioCm, cal.dLlenoCm); }
@@ -63,10 +65,11 @@ bool distanciaCalibrada() { return eco::distanciasValidas(cal.dVacioCm, cal.dLle
 // --- Calibración guardada en la memoria flash (NVS): sobrevive a los reinicios -------------------------------------
 void cargarCalibracion() {
   prefs.begin("ecotacho", false);
-  cal.factor = prefs.getFloat("factor", 0.0f);
-  cal.dVacioCm = prefs.getFloat("dvacio", 0.0f);
-  cal.dLlenoCm = prefs.getFloat("dlleno", 0.0f);
-  cal.umbralKg = prefs.getFloat("umbral", eco::UMBRAL_PROVISIONAL_KG);
+  // isKey antes de leer: en el primer arranque las claves no existen y getFloat llenaría el monitor de errores NOT_FOUND.
+  cal.factor = prefs.isKey("factor") ? prefs.getFloat("factor", 0.0f) : 0.0f;
+  cal.dVacioCm = prefs.isKey("dvacio") ? prefs.getFloat("dvacio", 0.0f) : 0.0f;
+  cal.dLlenoCm = prefs.isKey("dlleno") ? prefs.getFloat("dlleno", 0.0f) : 0.0f;
+  cal.umbralKg = prefs.isKey("umbral") ? prefs.getFloat("umbral", eco::UMBRAL_PROVISIONAL_KG) : eco::UMBRAL_PROVISIONAL_KG;
   prefs.end();
   if (!(cal.umbralKg > 0.0f)) cal.umbralKg = eco::UMBRAL_PROVISIONAL_KG;
 }
@@ -78,15 +81,21 @@ void guardarFloat(const char* clave, float valor) {
 }
 
 // --- Lecturas ------------------------------------------------------------------------------------------------------------
-// Promedia n lecturas crudas del HX711; NAN si no responde (cables, alimentación).
+// Promedia n lecturas crudas REALES del HX711; NAN si no responde (cables, alimentación). Las lecturas imposibles
+// (0, -1, saturación) no cuentan: un HX711 desconectado no puede salir como «tara hecha, 0 cuentas».
 float promediarCuentas(uint8_t n, uint32_t timeoutMs) {
   float suma = 0.0f;
   uint8_t k = 0;
   uint32_t t0 = millis();
   while (k < n && millis() - t0 < timeoutMs) {
     if (balanza.is_ready()) {
-      suma += (float)balanza.read();
-      ++k;
+      long crudo = balanza.read();
+      if (eco::lecturaHx711Plausible((int32_t)crudo)) {
+        suma += (float)crudo;
+        ++k;
+      } else {
+        delay(5);
+      }
     } else {
       delay(5);
     }
@@ -149,6 +158,8 @@ void imprimirEstado() {
   Serial.println("---- Estado ----");
   Serial.printf("WiFi: %s | MQTT: %s | id %s\n", WiFi.status() == WL_CONNECTED ? "conectado" : "SIN conexión",
                 mqtt.connected() ? "conectado" : "SIN conexión", ECO_TACHO_ID);
+  Serial.printf("HX711: %s\n", (hxVisto && (uint32_t)(millis() - ultimaLecturaHx) < 2000) ? "responde"
+                                                                                           : "SIN lecturas válidas (revisa DT, SCK, 3.3 V y la celda)");
   Serial.printf("Balanza: %s | factor %.2f | tara %.0f | umbral %.3f kg%s\n",
                 pesoCalibrado() ? "calibrada" : "SIN CALIBRAR (usa t y c)", cal.factor, cal.offsetCuentas, cal.umbralKg,
                 cal.umbralKg == eco::UMBRAL_PROVISIONAL_KG ? " (PROVISIONAL: mídelo con r)" : "");
@@ -200,10 +211,18 @@ void ejecutarComando(const eco::Comando& c) {
       eco::AcumuladorEstadisticas acc;
       uint32_t t0 = millis();
       while (millis() - t0 < 10000) {
-        if (balanza.is_ready()) acc.agregar(eco::cuentasAKg((float)balanza.read(), cal));
-        else delay(2);
+        if (balanza.is_ready()) {
+          long crudo = balanza.read();
+          if (eco::lecturaHx711Plausible((int32_t)crudo)) acc.agregar(eco::cuentasAKg((float)crudo, cal));
+        } else {
+          delay(2);
+        }
       }
       eco::Estadisticas e = acc.resultado();
+      if (e.n < 20) {
+        Serial.printf("[Ruido] Solo %lu lecturas válidas en 10 s: el HX711 no responde bien. Revisa el cableado.\n", (unsigned long)e.n);
+        break;
+      }
       // Regla práctica (mía, no del contrato): 3 veces el pico a pico, redondeado hacia arriba a 5 g.
       float sugerido = ceilf(3.0f * e.picoAPico() / 0.005f) * 0.005f;
       if (sugerido < 0.010f) sugerido = 0.010f;
@@ -373,14 +392,22 @@ void loop() {
 
   // Balanza: se procesa cada muestra que el HX711 tenga lista (~10 por segundo)
   if (balanza.is_ready()) {
-    ultimoCuentas = (float)balanza.read();
-    if (pesoCalibrado()) {
-      ultimoKg = mediaPeso.agregar(eco::cuentasAKg(ultimoCuentas, cal));
-      eco::EventoPeso ev = detector.muestra(ultimoKg, ahora);
-      if (ev.hay) {
-        if (enSilencio(ahora)) Serial.printf("[Balanza] Evento ignorado por calibración reciente (%+.3f kg)\n", ev.deltaKg);
-        else publicarPeso(ev);
+    long crudo = balanza.read();
+    if (eco::lecturaHx711Plausible((int32_t)crudo)) {
+      hxVisto = true;
+      ultimaLecturaHx = ahora;
+      ultimoCuentas = (float)crudo;
+      if (pesoCalibrado()) {
+        ultimoKg = mediaPeso.agregar(eco::cuentasAKg(ultimoCuentas, cal));
+        eco::EventoPeso ev = detector.muestra(ultimoKg, ahora);
+        if (ev.hay) {
+          if (enSilencio(ahora)) Serial.printf("[Balanza] Evento ignorado por calibración reciente (%+.3f kg)\n", ev.deltaKg);
+          else publicarPeso(ev);
+        }
       }
+    } else if (ahora - ultimoAvisoHx >= 10000) {  // 0, -1 o saturación: el módulo no responde; no se usa como peso
+      ultimoAvisoHx = ahora;
+      Serial.println("[Balanza] El HX711 no entrega lecturas válidas (0, -1 o saturadas): revisa DT, SCK, 3.3 V y la celda.");
     }
   }
 

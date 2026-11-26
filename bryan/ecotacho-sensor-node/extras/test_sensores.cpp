@@ -86,6 +86,15 @@ int main(int argc, char** argv) {
     CHECK(factorDesdePatron(1.0f, 0.0f, 0.0f) == 0.0f);   // patrón inválido
     CHECK(!factorValido(NAN)); CHECK(!factorValido(0.5f)); }
 
+  // --- lecturas imposibles del HX711 (módulo sin responder) ---------------------------------------------
+  CHECK(!lecturaHx711Plausible(0));          // DT fijo en bajo: todo ceros
+  CHECK(!lecturaHx711Plausible(-1));         // DT fijo en alto: todo unos
+  CHECK(!lecturaHx711Plausible(8388607));    // saturado (celda desconectada)
+  CHECK(!lecturaHx711Plausible(-8388608));
+  CHECK(lecturaHx711Plausible(104523));      // lecturas reales
+  CHECK(lecturaHx711Plausible(-352981));
+  CHECK(lecturaHx711Plausible(1));
+
   // --- distancia y volumen ------------------------------------------------------------------------
   CHECK(distanciasValidas(60.0f, 10.0f));
   CHECK(!distanciasValidas(60.0f, 1.0f));    // demasiado cerca del sensor

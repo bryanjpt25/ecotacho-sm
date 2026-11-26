@@ -27,6 +27,13 @@ Recomendaciones: HX711 lejos de la antena Wi-Fi, cables cortos, capacitor de des
 1. Copia `include/secrets.example.h` como `include/secrets.h` y completa Wi-Fi, IP de la laptop con el broker, y el usuario y contraseña MQTT de tu `.env`. `secrets.h` está en `.gitignore`.
 2. Con PlatformIO: `pio run -t upload` y `pio device monitor` (115200).
 
+## Primer arranque: qué debes ver en el monitor serial
+
+1. El banner «Nodo de sensores (HX711 + HC-SR04)».
+2. `[Balanza] Tara hecha: N cuentas` **solo si el HX711 está conectado y responde**. Sin el módulo (o con DT, SCK o la alimentación mal), verás `El HX711 no responde` y, después, `no entrega lecturas válidas`: el nodo descarta las lecturas imposibles (0, −1, saturación) en vez de usarlas como peso.
+3. `[WiFi] Conectando...` y `[MQTT] Conectado como tacho01-sensores`. Algún `Falló la conexión (rc=-2)` al inicio es normal mientras la red termina de conectarse; si no se detiene, revisa la IP del broker, el firewall (puerto 1883) y que la red no aísle a los clientes.
+4. `Sin telemetría: falta calibrar ...` hasta completar la calibración.
+
 ## Calibración (una vez; se guarda en la memoria flash y sobrevive a los reinicios)
 
 Abre el monitor serial y escribe una letra + Enter. `h` muestra la ayuda y `p` el estado.
@@ -70,5 +77,5 @@ g++ -std=gnu++11 -Wall -Wextra -I include extras/test_sensores.cpp -o /tmp/test_
 
 ## Estado de verificación
 
-- **Verificado en PC:** la lógica (`include/sensores.h`, 113 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()` y deriva), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
+- **Verificado en PC:** la lógica (`include/sensores.h`, 120 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()` y deriva), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
 - **No verificado:** la compilación con PlatformIO para el ESP32, el uso real de las librerías `HX711`, `Preferences` y `PubSubClient`, y cualquier medición física. El umbral, el factor de escala y las distancias solo se conocen midiendo con el hardware.
