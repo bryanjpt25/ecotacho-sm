@@ -96,6 +96,38 @@ int main(int argc, char** argv) {
   CHECK(lecturaHx711Plausible(1));
 
   // --- distancia y volumen ------------------------------------------------------------------------
+  // --- ruido del HX711 (línea DT flotante / celda sin conectar) --------------------------------------------------
+  {
+    MonitorHx711 m;
+    CHECK(m.estado(0) == MonitorHx711::SIN_LECTURAS);                     // nunca hubo lecturas
+    for (int i = 0; i < 9; ++i) m.agregar(100000.0f + i, 100u * i);
+    CHECK(m.estado(900) == MonitorHx711::SIN_LECTURAS);                   // menos de 10 muestras: no se juzga
+    m.agregar(100009.0f, 900);
+    CHECK(m.estado(1000) == MonitorHx711::ESTABLE);                       // pico a pico 9 cuentas
+    CHECK(m.estado(900 + CADUCIDAD_HX711_MS) == MonitorHx711::SIN_LECTURAS);  // lecturas viejas = sin lecturas
+  }
+  {  // lecturas reales capturadas con DT flotante (HX711 sin conectar): valores «plausibles» pero saltando por millones
+    const float ruido[] = {4613947.0f, 3583.0f, 2306969.0f, 6763313.0f, -128.0f, -2097152.0f, 127.0f, 524287.0f,
+                           -3072.0f, 65792.0f, 458751.0f, -65536.0f, 15.0f, 262143.0f, 5242879.0f};
+    MonitorHx711 m;
+    for (float v : ruido) { CHECK(lecturaHx711Plausible((int32_t)v)); m.agregar(v, 1000); }  // pasan el filtro viejo
+    CHECK(m.estado(1000) == MonitorHx711::INESTABLE);
+    CHECK(m.picoAPico() > 8e6f);
+    CHECK(!ruidoAceptable(m.picoAPico()));
+  }
+  {  // un cambio real de peso (poner un objeto) también se ve como pico; al asentarse la ventana vuelve a ESTABLE
+    MonitorHx711 m;
+    uint32_t t = 0;
+    for (int i = 0; i < 20; ++i, t += 100) m.agregar(50000.0f + (float)(i % 3), t);
+    CHECK(m.estado(t) == MonitorHx711::ESTABLE);
+    for (int i = 0; i < 5; ++i, t += 100) m.agregar(200000.0f, t);        // 150000 cuentas de salto
+    CHECK(m.estado(t) == MonitorHx711::INESTABLE);
+    for (int i = 0; i < 20; ++i, t += 100) m.agregar(200000.0f + (float)(i % 3), t);
+    CHECK(m.estado(t) == MonitorHx711::ESTABLE);                          // la ventana (20) ya solo tiene lecturas nuevas
+  }
+  CHECK(ruidoAceptable(0.0f)); CHECK(ruidoAceptable(LIMITE_PICO_CUENTAS));
+  CHECK(!ruidoAceptable(LIMITE_PICO_CUENTAS + 1.0f)); CHECK(!ruidoAceptable(NAN)); CHECK(!ruidoAceptable(INFINITY));
+
   CHECK(distanciasValidas(60.0f, 10.0f));
   CHECK(!distanciasValidas(60.0f, 1.0f));    // demasiado cerca del sensor
   CHECK(!distanciasValidas(12.0f, 10.0f));   // diferencia útil menor a 5 cm

@@ -54,9 +54,10 @@ eco::Calibracion cal;
 eco::DetectorPeso detector;
 eco::MediaMovil mediaPeso(5);  // media móvil de 5 muestras (a 10 SPS ≈ 0,5 s)
 eco::FiltroDistancia filtroDist;
+eco::MonitorHx711 monitorHx;  // ruido de las últimas lecturas reales del HX711
 eco::GeneradorEventId idsPeso;
 float ultimoCuentas = 0.0f, ultimoKg = 0.0f;
-uint32_t ultimaLecturaHx = 0, ultimoAvisoHx = 0;  // última lectura REAL del HX711 (no 0 / -1 / saturada)
+uint32_t ultimaLecturaHx = 0, ultimoAvisoHx = 0, ultimoAvisoRuido = 0;  // última lectura REAL del HX711 (no 0 / -1 / saturada)
 bool hxVisto = false;
 
 bool pesoCalibrado() { return eco::factorValido(cal.factor); }
@@ -83,15 +84,19 @@ void guardarFloat(const char* clave, float valor) {
 // --- Lecturas ------------------------------------------------------------------------------------------------------------
 // Promedia n lecturas crudas REALES del HX711; NAN si no responde (cables, alimentación). Las lecturas imposibles
 // (0, -1, saturación) no cuentan: un HX711 desconectado no puede salir como «tara hecha, 0 cuentas».
-float promediarCuentas(uint8_t n, uint32_t timeoutMs) {
-  float suma = 0.0f;
+// Si se pasa picoOut, devuelve el pico a pico (máx - mín) de esas lecturas para juzgar el ruido.
+float promediarCuentas(uint8_t n, uint32_t timeoutMs, float* picoOut = nullptr) {
+  float suma = 0.0f, mn = 0.0f, mx = 0.0f;
   uint8_t k = 0;
   uint32_t t0 = millis();
   while (k < n && millis() - t0 < timeoutMs) {
     if (balanza.is_ready()) {
       long crudo = balanza.read();
       if (eco::lecturaHx711Plausible((int32_t)crudo)) {
-        suma += (float)crudo;
+        float v = (float)crudo;
+        suma += v;
+        if (k == 0 || v < mn) mn = v;
+        if (k == 0 || v > mx) mx = v;
         ++k;
       } else {
         delay(5);
@@ -100,7 +105,13 @@ float promediarCuentas(uint8_t n, uint32_t timeoutMs) {
       delay(5);
     }
   }
+  if (picoOut) *picoOut = mx - mn;
   return k == n ? suma / n : NAN;
+}
+
+void avisarInestable(float pico) {
+  Serial.printf("[Balanza] HX711 INESTABLE: las lecturas varían %.0f cuentas (límite %.0f). ", pico, eco::LIMITE_PICO_CUENTAS);
+  Serial.println("Cable suelto, DT/SCK/GND/3.3 V mal conectados o celda sin conectar (E+, E-, A+, A-). No se usa.");
 }
 
 // Distancia en cm con el HC-SR04; -1 si no hay eco. Velocidad del sonido a ~20 °C (sin compensar temperatura).
@@ -129,9 +140,15 @@ float medirDistanciaMediana(uint8_t n) {
 }
 
 bool tararAhora() {
-  float prom = promediarCuentas(20, 4000);  // 20 muestras a 10 SPS ≈ 2 s
+  float pico = 0.0f;
+  float prom = promediarCuentas(20, 4000, &pico);  // 20 muestras a 10 SPS ≈ 2 s
   if (!isfinite(prom)) {
     Serial.println("[Balanza] El HX711 no responde: revisa DT/SCK, la alimentación de 3.3 V y los cables.");
+    return false;
+  }
+  if (!eco::ruidoAceptable(pico)) {  // lecturas «válidas» pero saltando: no es una tara, es ruido
+    avisarInestable(pico);
+    Serial.println("[Balanza] Tara NO hecha.");
     return false;
   }
   cal.offsetCuentas = prom;
@@ -158,8 +175,19 @@ void imprimirEstado() {
   Serial.println("---- Estado ----");
   Serial.printf("WiFi: %s | MQTT: %s | id %s\n", WiFi.status() == WL_CONNECTED ? "conectado" : "SIN conexión",
                 mqtt.connected() ? "conectado" : "SIN conexión", ECO_TACHO_ID);
-  Serial.printf("HX711: %s\n", (hxVisto && (uint32_t)(millis() - ultimaLecturaHx) < 2000) ? "responde"
-                                                                                           : "SIN lecturas válidas (revisa DT, SCK, 3.3 V y la celda)");
+  switch (monitorHx.estado(millis())) {
+    case eco::MonitorHx711::ESTABLE:
+      Serial.printf("HX711: responde y estable (pico a pico %.0f cuentas en ~2 s; límite %.0f)\n", monitorHx.picoAPico(),
+                    eco::LIMITE_PICO_CUENTAS);
+      break;
+    case eco::MonitorHx711::INESTABLE:
+      Serial.printf("HX711: INESTABLE (pico a pico %.0f cuentas en ~2 s; límite %.0f): cable suelto o celda sin conectar\n",
+                    monitorHx.picoAPico(), eco::LIMITE_PICO_CUENTAS);
+      break;
+    default:
+      Serial.println("HX711: SIN lecturas válidas (revisa DT, SCK, 3.3 V y la celda)");
+      break;
+  }
   Serial.printf("Balanza: %s | factor %.2f | tara %.0f | umbral %.3f kg%s\n",
                 pesoCalibrado() ? "calibrada" : "SIN CALIBRAR (usa t y c)", cal.factor, cal.offsetCuentas, cal.umbralKg,
                 cal.umbralKg == eco::UMBRAL_PROVISIONAL_KG ? " (PROVISIONAL: mídelo con r)" : "");
@@ -184,9 +212,15 @@ void ejecutarComando(const eco::Comando& c) {
       if (tararAhora()) iniciarSilencio();
       break;
     case eco::CMD_CALIBRAR_PESO: {
-      float prom = promediarCuentas(20, 4000);
+      float pico = 0.0f;
+      float prom = promediarCuentas(20, 4000, &pico);
       if (!isfinite(prom)) {
         Serial.println("[Balanza] El HX711 no responde.");
+        break;
+      }
+      if (!eco::ruidoAceptable(pico)) {
+        avisarInestable(pico);
+        Serial.println("[Balanza] Calibración NO hecha.");
         break;
       }
       float f = eco::factorDesdePatron(prom, cal.offsetCuentas, c.valor);
@@ -397,6 +431,11 @@ void loop() {
       hxVisto = true;
       ultimaLecturaHx = ahora;
       ultimoCuentas = (float)crudo;
+      monitorHx.agregar(ultimoCuentas, ahora);
+      if (monitorHx.estado(ahora) == eco::MonitorHx711::INESTABLE && ahora - ultimoAvisoRuido >= 10000) {
+        ultimoAvisoRuido = ahora;
+        avisarInestable(monitorHx.picoAPico());
+      }
       if (pesoCalibrado()) {
         ultimoKg = mediaPeso.agregar(eco::cuentasAKg(ultimoCuentas, cal));
         eco::EventoPeso ev = detector.muestra(ultimoKg, ahora);

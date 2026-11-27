@@ -111,6 +111,51 @@ inline bool lecturaHx711Plausible(int32_t cuentas) {
   return cuentas != 0 && cuentas != -1 && cuentas != 8388607 && cuentas != -8388608;
 }
 
+// Ruido del HX711. Un módulo bien cableado, con la celda conectada y quieto, varía unas decenas o centenas de
+// cuentas entre lecturas. Una línea DT flotante, un cable suelto o una celda sin conectar dan saltos de miles o
+// millones de cuentas que SÍ pasan lecturaHx711Plausible() (no son 0, -1 ni saturación). Se compara el pico a pico
+// de las últimas lecturas con este límite. VALOR PROVISIONAL: no está medido con la celda real; si una balanza
+// sana se marca como inestable, el monitor imprime el pico a pico real para poder ajustarlo.
+constexpr float LIMITE_PICO_CUENTAS = 5000.0f;
+constexpr uint8_t VENTANA_HX711 = 20;          // ~2 s a 10 muestras por segundo
+constexpr uint8_t MIN_MUESTRAS_HX711 = 10;     // con menos, no se juzga
+constexpr uint32_t CADUCIDAD_HX711_MS = 2000;  // sin lecturas reales en 2 s = sin lecturas
+
+inline bool ruidoAceptable(float picoCuentas) { return isfinite(picoCuentas) && picoCuentas <= LIMITE_PICO_CUENTAS; }
+
+class MonitorHx711 {
+ public:
+  enum Estado : uint8_t { SIN_LECTURAS, INESTABLE, ESTABLE };
+
+  // Una lectura cruda ya aceptada por lecturaHx711Plausible(). El tiempo se pasa de fuera para poder probarlo.
+  void agregar(float cuentas, uint32_t ahoraMs) {
+    buf_[idx_] = cuentas;
+    idx_ = (uint8_t)((idx_ + 1) % VENTANA_HX711);
+    if (n_ < VENTANA_HX711) ++n_;
+    ultima_ = ahoraMs;
+    hay_ = true;
+  }
+  float picoAPico() const {
+    if (n_ == 0) return 0.0f;
+    float mn = buf_[0], mx = buf_[0];
+    for (uint8_t i = 1; i < n_; ++i) {
+      if (buf_[i] < mn) mn = buf_[i];
+      if (buf_[i] > mx) mx = buf_[i];
+    }
+    return mx - mn;
+  }
+  Estado estado(uint32_t ahoraMs) const {
+    if (!hay_ || (uint32_t)(ahoraMs - ultima_) >= CADUCIDAD_HX711_MS || n_ < MIN_MUESTRAS_HX711) return SIN_LECTURAS;
+    return ruidoAceptable(picoAPico()) ? ESTABLE : INESTABLE;
+  }
+
+ private:
+  float buf_[VENTANA_HX711];
+  uint8_t n_ = 0, idx_ = 0;
+  uint32_t ultima_ = 0;
+  bool hay_ = false;
+};
+
 inline bool factorValido(float f) { return isfinite(f) && fabsf(f) > 1.0f; }
 
 inline float cuentasAKg(float cuentas, const Calibracion& c) {

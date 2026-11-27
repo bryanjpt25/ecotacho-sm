@@ -34,6 +34,17 @@ Recomendaciones: HX711 lejos de la antena Wi-Fi, cables cortos, capacitor de des
 3. `[WiFi] Conectando...` y `[MQTT] Conectado como tacho01-sensores`. Algún `Falló la conexión (rc=-2)` al inicio es normal mientras la red termina de conectarse; si no se detiene, revisa la IP del broker, el firewall (puerto 1883) y que la red no aísle a los clientes.
 4. `Sin telemetría: falta calibrar ...` hasta completar la calibración.
 
+## Detección de ruido del HX711
+
+Un HX711 sin conectar (DT flotante), con un cable suelto o con la celda sin conectar entrega valores que **no** son 0, -1 ni saturación pero saltan por miles o millones de cuentas. El nodo compara el pico a pico de las últimas ~20 lecturas (≈ 2 s) con `LIMITE_PICO_CUENTAS` (**5000, valor provisional, no medido con la celda real**):
+
+- `p` muestra `responde y estable`, `INESTABLE` (con el pico a pico medido) o `SIN lecturas válidas`.
+- `t` (tara) y `c` (escala) **se niegan** a guardar nada si el ruido supera el límite, y lo dicen.
+- Si la balanza se vuelve inestable en funcionamiento, avisa por serial cada 10 s.
+- Una balanza sana con la celda en reposo debe dar un pico a pico de decenas a pocos cientos de cuentas. Si `p` marca `INESTABLE` con todo bien conectado, mira el pico a pico impreso: si es, por ejemplo, 8000 de forma constante, sube `LIMITE_PICO_CUENTAS` en `include/sensores.h`.
+
+*No se bloquea el detector de peso con este criterio:* un objeto pesado que cae sobre la balanza también produce un pico transitorio y no debe retrasar el evento.
+
 ## Calibración (una vez; se guarda en la memoria flash y sobrevive a los reinicios)
 
 Abre el monitor serial y escribe una letra + Enter. `h` muestra la ayuda y `p` el estado.
@@ -77,5 +88,5 @@ g++ -std=gnu++11 -Wall -Wextra -I include extras/test_sensores.cpp -o /tmp/test_
 
 ## Estado de verificación
 
-- **Verificado en PC:** la lógica (`include/sensores.h`, 120 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()` y deriva), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
+- **Verificado en PC:** la lógica (`include/sensores.h`, 150 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()`, deriva y lecturas reales de un HX711 sin conectar), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
 - **No verificado:** la compilación con PlatformIO para el ESP32, el uso real de las librerías `HX711`, `Preferences` y `PubSubClient`, y cualquier medición física. El umbral, el factor de escala y las distancias solo se conocen midiendo con el hardware.
