@@ -13,7 +13,7 @@ RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."
 sys.path.insert(0, RAIZ)
 import logica  # noqa: E402
 
-VALIDADORES = {"peso": logica.validar_peso, "telemetria": logica.validar_telemetria}
+VALIDADORES = {"peso": logica.validar_peso, "telemetria": logica.validar_telemetria, "vision": logica.validar_vision}
 
 
 def main():

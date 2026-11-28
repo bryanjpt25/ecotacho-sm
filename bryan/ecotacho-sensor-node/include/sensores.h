@@ -312,6 +312,64 @@ inline int jsonTelemetria(char* buf, size_t n, float volumenPct, float pesoTotal
 }
 
 // ---------------------------------------------------------------------------------------------
+// Plan B: clasificación manual con 3 pulsadores (docs/plan-b-botones.md)
+// Publica en ecotacho/{id}/vision/evento con fuente "manual" y confianza null (docs/contratos.md §2.1).
+// ---------------------------------------------------------------------------------------------
+constexpr uint8_t N_BOTONES_MANUAL = 3;
+constexpr uint32_t REBOTE_MS = 40;           // el contacto debe llevar 40 ms estable
+constexpr uint32_t BLOQUEO_MANUAL_MS = 400;  // tras un evento se ignoran pulsaciones durante 400 ms
+
+inline const char* claseManual(uint8_t i) {
+  static const char* const nombres[N_BOTONES_MANUAL] = {"plastico", "papel_carton", "otros"};
+  return i < N_BOTONES_MANUAL ? nombres[i] : nullptr;
+}
+
+// event_id lo pone GeneradorEventId con prefijo 'v'; confianza es null porque no hay modelo que la mida.
+inline int jsonVisionManual(char* buf, size_t n, const char* eventId, const char* clase, uint32_t uptimeMs) {
+  return snprintf(buf, n, "{\"event_id\":\"%s\",\"clase\":\"%s\",\"confianza\":null,\"fuente\":\"manual\",\"uptime_ms\":%lu}",
+                  eventId, clase, (unsigned long)uptimeMs);
+}
+
+// Antirrebote y detección de flanco. pulsado[i] = true si el pin i está en bajo (INPUT_PULLUP). El tiempo se pasa de fuera.
+class BotonesManual {
+ public:
+  // Fija el estado inicial: un botón ya mantenido al arrancar (o un pin en corto) no cuenta como pulsación.
+  void reiniciar(const bool* pulsado) {
+    for (uint8_t i = 0; i < N_BOTONES_MANUAL; ++i) {
+      crudo_[i] = estable_[i] = pulsado[i];
+      cambio_[i] = 0;
+    }
+    hayUltimo_ = false;
+  }
+  // Devuelve el índice del botón recién pulsado, o -1. Una pulsación = un solo evento aunque se mantenga.
+  int actualizar(const bool* pulsado, uint32_t ahoraMs) {
+    int nuevo = -1;
+    for (uint8_t i = 0; i < N_BOTONES_MANUAL; ++i) {
+      if (pulsado[i] != crudo_[i]) {
+        crudo_[i] = pulsado[i];
+        cambio_[i] = ahoraMs;
+      } else if (pulsado[i] != estable_[i] && (uint32_t)(ahoraMs - cambio_[i]) >= REBOTE_MS) {
+        estable_[i] = pulsado[i];
+        bool libre = !hayUltimo_ || (uint32_t)(ahoraMs - ultimo_) >= BLOQUEO_MANUAL_MS;
+        if (estable_[i] && nuevo < 0 && libre) nuevo = (int)i;  // flanco de bajada: si hay dos a la vez, gana el de menor índice
+      }
+    }
+    if (nuevo >= 0) {
+      ultimo_ = ahoraMs;
+      hayUltimo_ = true;
+    }
+    return nuevo;
+  }
+
+ private:
+  bool crudo_[N_BOTONES_MANUAL] = {false, false, false};
+  bool estable_[N_BOTONES_MANUAL] = {false, false, false};
+  uint32_t cambio_[N_BOTONES_MANUAL] = {0, 0, 0};
+  uint32_t ultimo_ = 0;
+  bool hayUltimo_ = false;
+};
+
+// ---------------------------------------------------------------------------------------------
 // Comandos por el monitor serial (calibración)
 // ---------------------------------------------------------------------------------------------
 enum Cmd : uint8_t {
@@ -325,6 +383,7 @@ enum Cmd : uint8_t {
   CMD_RUIDO,          // r
   CMD_UMBRAL,         // u <kg>
   CMD_BORRAR,         // x
+  CMD_CLASE_MANUAL,   // 1, 2 o 3: Plan B sin botones (valor = índice 0, 1, 2)
   CMD_INVALIDO
 };
 
@@ -370,6 +429,9 @@ inline Comando parsearComando(const char* linea) {
     case 'l': c.cmd = CMD_DIST_LLENO; break;
     case 'r': c.cmd = CMD_RUIDO; break;
     case 'x': c.cmd = CMD_BORRAR; break;
+    case '1': c.cmd = CMD_CLASE_MANUAL; c.valor = 0.0f; break;  // plástico
+    case '2': c.cmd = CMD_CLASE_MANUAL; c.valor = 1.0f; break;  // papel/cartón
+    case '3': c.cmd = CMD_CLASE_MANUAL; c.valor = 2.0f; break;  // otros
     default: c.cmd = CMD_INVALIDO; break;
   }
   return c;

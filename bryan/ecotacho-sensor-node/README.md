@@ -18,6 +18,7 @@ Mide el **peso** (celda de carga + HX711) y el **nivel de llenado** (ultrasonido
 | GPIO 25 | HC-SR04 TRIG | |
 | GPIO 26 | HC-SR04 ECHO | **Siempre por divisor**: 1 kΩ en serie + 2 kΩ a GND. El HC-SR04 saca 5 V y sin divisor se quema el pin |
 | GPIO 27 | LED de estado | Fijo = conectado a MQTT; parpadeo = sin conexión |
+| GPIO 18 / 19 / 21 | Pulsadores Plan B (opcionales) | Cada uno a GND: plástico / papel-cartón / otros. Ver [`docs/plan-b-botones.md`](../../docs/plan-b-botones.md) |
 | 5 V / GND | HC-SR04 | GND común con el ESP32 y el HX711 |
 
 Recomendaciones: HX711 lejos de la antena Wi-Fi, cables cortos, capacitor de desacople (10–100 µF), y la celda apoyada solo en su estructura (el roce con paredes falsea el peso). No uses los GPIO 6–11 ni los pines de arranque (0, 2, 12, 15) para señales críticas.
@@ -33,6 +34,10 @@ Recomendaciones: HX711 lejos de la antena Wi-Fi, cables cortos, capacitor de des
 2. `[Balanza] Tara hecha: N cuentas` **solo si el HX711 está conectado y responde**. Sin el módulo (o con DT, SCK o la alimentación mal), verás `El HX711 no responde` y, después, `no entrega lecturas válidas`: el nodo descarta las lecturas imposibles (0, −1, saturación) en vez de usarlas como peso.
 3. `[WiFi] Conectando...` y `[MQTT] Conectado como tacho01-sensores`. Algún `Falló la conexión (rc=-2)` al inicio es normal mientras la red termina de conectarse; si no se detiene, revisa la IP del broker, el firewall (puerto 1883) y que la red no aísle a los clientes.
 4. `Sin telemetría: falta calibrar ...` hasta completar la calibración.
+
+## Plan B: clasificación manual (opcional)
+
+Con tres pulsadores (o los comandos `1`, `2`, `3` por el monitor serial) el nodo publica `vision/evento` con `fuente: "manual"` y `confianza: null`, para que el panel «kg por tipo» tenga datos mientras la cámara no clasifique. **Activo por defecto; sin pulsadores no hace nada.** Se desactiva con `ECO_PLAN_B_BOTONES 0`. Guía y pruebas: [`docs/plan-b-botones.md`](../../docs/plan-b-botones.md).
 
 ## Detección de ruido del HX711
 
@@ -88,5 +93,5 @@ g++ -std=gnu++11 -Wall -Wextra -I include extras/test_sensores.cpp -o /tmp/test_
 
 ## Estado de verificación
 
-- **Verificado en PC:** la lógica (`include/sensores.h`, 150 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()`, deriva y lecturas reales de un HX711 sin conectar), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
+- **Verificado en PC:** la lógica (`include/sensores.h`, 176 comprobaciones, incluyendo impacto con rebotes, retiro, vuelta del contador de `millis()`, deriva, lecturas reales de un HX711 sin conectar y el antirrebote de los pulsadores), que los mensajes los acepta el validador del backend (`logica.py`), y la sintaxis y los formatos de `printf` de `src/main.cpp` contra versiones simuladas de las librerías.
 - **No verificado:** la compilación con PlatformIO para el ESP32, el uso real de las librerías `HX711`, `Preferences` y `PubSubClient`, y cualquier medición física. El umbral, el factor de escala y las distancias solo se conocen midiendo con el hardware.

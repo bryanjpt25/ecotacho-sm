@@ -52,6 +52,8 @@ int main(int argc, char** argv) {
     jsonTelemetria(b, sizeof(b), 45.0f, 1.25f, 5000);              printf("telemetria %s\n", b);
     jsonTelemetria(b, sizeof(b), 130.0f, -0.2f, 10000);            printf("telemetria %s\n", b);  // se limita
     jsonTelemetria(b, sizeof(b), 0.0f, 0.0f, 0);                   printf("telemetria %s\n", b);
+    { GeneradorEventId v; v.iniciar('v', 0x3fa9);
+      for (uint8_t i = 0; i < N_BOTONES_MANUAL; ++i) { jsonVisionManual(b, sizeof(b), v.siguiente(), claseManual(i), 123456 + i); printf("vision %s\n", b); } }
     return 0;
   }
 
@@ -232,6 +234,53 @@ int main(int argc, char** argv) {
     char corto[20];
     CHECK(jsonPeso(corto, sizeof(corto), "p-91c2-000087", 0.31f, 1.25f, 1) >= (int)sizeof(corto));  // se detecta el desborde
     CHECK(jsonTelemetria(corto, sizeof(corto), 45.0f, 1.25f, 1) >= (int)sizeof(corto)); }
+
+  // --- Plan B: botones manuales ---------------------------------------------------------------------------------
+  {
+    char b[200];
+    int n = jsonVisionManual(b, sizeof(b), "v-3fa9-000001", "plastico", 123456);
+    IGUAL(b, "{\"event_id\":\"v-3fa9-000001\",\"clase\":\"plastico\",\"confianza\":null,\"fuente\":\"manual\",\"uptime_ms\":123456}");
+    CHECK(n == (int)strlen(b));
+    char corto[20];
+    CHECK(jsonVisionManual(corto, sizeof(corto), "v-3fa9-000001", "plastico", 1) >= (int)sizeof(corto));  // se detecta el desborde
+    IGUAL(claseManual(0), "plastico"); IGUAL(claseManual(1), "papel_carton"); IGUAL(claseManual(2), "otros");
+    CHECK(claseManual(3) == nullptr);
+  }
+  {  // rebote corto y pulsación mantenida: un solo evento por pulsación
+    BotonesManual bt; const bool off[3] = {false, false, false}, p1[3] = {false, true, false};
+    uint32_t t = 0; int ev = 0, ultimo = -1;
+    auto paso = [&](const bool* est, uint32_t ms) { for (uint32_t i = 0; i < ms; i += 10, t += 10) { int r = bt.actualizar(est, t); if (r >= 0) { ++ev; ultimo = r; } } };
+    paso(off, 200); CHECK(ev == 0);
+    paso(p1, 30); paso(off, 100); CHECK(ev == 0);            // rebote de 30 ms: no cuenta
+    paso(p1, 500); CHECK(ev == 1); CHECK(ultimo == 1);       // pulsación real
+    paso(off, 200); CHECK(ev == 1);                          // soltar no genera evento
+  }
+  {  // bloqueo de 400 ms tras un evento
+    BotonesManual bt; const bool off[3] = {false, false, false}, p1[3] = {false, true, false};
+    uint32_t t = 0; int ev = 0;
+    auto paso = [&](const bool* est, uint32_t ms) { for (uint32_t i = 0; i < ms; i += 10, t += 10) { if (bt.actualizar(est, t) >= 0) ++ev; } };
+    paso(off, 100); paso(p1, 100); CHECK(ev == 1);
+    paso(off, 60); paso(p1, 100); CHECK(ev == 1);            // segunda pulsación dentro del bloqueo: se ignora
+    paso(off, 500); paso(p1, 100); CHECK(ev == 2);           // pasado el bloqueo vuelve a funcionar
+  }
+  {  // dos botones a la vez: un solo evento (el de menor índice)
+    BotonesManual bt; const bool dos[3] = {true, false, true};
+    uint32_t t = 0; int ev = 0, ultimo = -1;
+    for (; t < 200; t += 10) { int r = bt.actualizar(dos, t); if (r >= 0) { ++ev; ultimo = r; } }
+    CHECK(ev == 1); CHECK(ultimo == 0);
+  }
+  {  // botón ya mantenido al arrancar: no cuenta
+    BotonesManual bt; const bool p1[3] = {false, true, false};
+    bt.reiniciar(p1);
+    int ev = 0;
+    for (uint32_t t = 0; t < 500; t += 10) if (bt.actualizar(p1, t) >= 0) ++ev;
+    CHECK(ev == 0);
+  }
+  { Comando c = parsearComando("1"); CHECK(c.cmd == CMD_CLASE_MANUAL); CERCA(c.valor, 0.0f, 1e-6f); }
+  { Comando c = parsearComando("2\r\n"); CHECK(c.cmd == CMD_CLASE_MANUAL); CERCA(c.valor, 1.0f, 1e-6f); }
+  { Comando c = parsearComando(" 3 "); CHECK(c.cmd == CMD_CLASE_MANUAL); CERCA(c.valor, 2.0f, 1e-6f); }
+  CHECK(parsearComando("4").cmd == CMD_INVALIDO);
+  CHECK(parsearComando("12").cmd == CMD_INVALIDO);
 
   // --- comandos por serial ------------------------------------------------------------------------------------
   CHECK(parsearComando("").cmd == CMD_NINGUNO);

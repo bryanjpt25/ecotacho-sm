@@ -26,6 +26,17 @@ const uint8_t PIN_TRIG = 25;    // HC-SR04 TRIG
 const uint8_t PIN_ECHO = 26;    // HC-SR04 ECHO: SIEMPRE por divisor 1 kΩ en serie + 2 kΩ a GND (el sensor saca 5 V)
 const uint8_t PIN_LED = 27;     // LED de estado: fijo = conectado a MQTT, parpadeo = sin conexión
 
+// --- Plan B: clasificación manual con 3 pulsadores (docs/plan-b-botones.md) ---------------------------------------------
+// 1 = activo (por defecto). Sin pulsadores conectados no hace nada: INPUT_PULLUP los mantiene en alto.
+// Ponlo en 0 cuando la ESP32-CAM clasifique, o define ECO_PLAN_B_BOTONES=0 en build_flags de platformio.ini.
+#ifndef ECO_PLAN_B_BOTONES
+#define ECO_PLAN_B_BOTONES 1
+#endif
+#if ECO_PLAN_B_BOTONES
+// Cada pulsador une el pin a GND: 18 = plástico, 19 = papel/cartón, 21 = otros.
+const uint8_t PINES_BOTONES[eco::N_BOTONES_MANUAL] = {18, 19, 21};
+#endif
+
 // --- Temporización (sin delay() en el lazo principal) ---------------------------------------------------
 const uint32_t DISTANCIA_MS = 500;    // muestreo del HC-SR04 a 2 Hz
 const uint32_t TELEMETRIA_MS = 5000;  // contrato §2.3
@@ -56,6 +67,11 @@ eco::MediaMovil mediaPeso(5);  // media móvil de 5 muestras (a 10 SPS ≈ 0,5 s
 eco::FiltroDistancia filtroDist;
 eco::MonitorHx711 monitorHx;  // ruido de las últimas lecturas reales del HX711
 eco::GeneradorEventId idsPeso;
+#if ECO_PLAN_B_BOTONES
+eco::GeneradorEventId idsVision;  // eventos manuales: prefijo v-, con su propio nonce de arranque
+eco::BotonesManual botones;
+char topicVision[64];
+#endif
 float ultimoCuentas = 0.0f, ultimoKg = 0.0f;
 uint32_t ultimaLecturaHx = 0, ultimoAvisoHx = 0, ultimoAvisoRuido = 0;  // última lectura REAL del HX711 (no 0 / -1 / saturada)
 bool hxVisto = false;
@@ -169,6 +185,9 @@ void imprimirAyuda() {
   Serial.println("  v        guarda la distancia actual como tacho VACÍO");
   Serial.println("  l        guarda la distancia actual como tacho LLENO");
   Serial.println("  x        borra la calibración guardada");
+#if ECO_PLAN_B_BOTONES
+  Serial.println("  1 / 2 / 3  Plan B sin botones: publica plástico / papel_carton / otros (fuente manual)");
+#endif
 }
 
 void imprimirEstado() {
@@ -202,6 +221,10 @@ void imprimirEstado() {
                   (unsigned)filtroDist.invalidasSeguidas());
   }
 }
+
+#if ECO_PLAN_B_BOTONES
+void publicarClaseManual(uint8_t idx);  // definida más abajo, junto a publicarPeso
+#endif
 
 void ejecutarComando(const eco::Comando& c) {
   switch (c.cmd) {
@@ -295,6 +318,13 @@ void ejecutarComando(const eco::Comando& c) {
       detector.configurar(cal.umbralKg, eco::ESTABILIDAD_MS);
       Serial.println("[Calib] Calibración guardada borrada.");
       break;
+    case eco::CMD_CLASE_MANUAL:
+#if ECO_PLAN_B_BOTONES
+      publicarClaseManual((uint8_t)c.valor);
+#else
+      Serial.println("[PlanB] Desactivado (ECO_PLAN_B_BOTONES = 0).");
+#endif
+      break;
     case eco::CMD_INVALIDO:
     default: Serial.println("Comando no válido. Escribe h para ver la ayuda."); break;
   }
@@ -332,6 +362,26 @@ void publicarPeso(const eco::EventoPeso& ev) {
   bool ok = mqtt.publish(topicPeso, json);
   Serial.printf("[MQTT] %s %s -> %s\n", ok ? "Publicado" : "ERROR al publicar", topicPeso, json);
 }
+
+#if ECO_PLAN_B_BOTONES
+// Plan B: la clase la elige una persona (fuente "manual", confianza null). Mismo tópico que la visión por IA.
+void publicarClaseManual(uint8_t idx) {
+  const char* clase = eco::claseManual(idx);
+  if (clase == nullptr) return;
+  if (!mqtt.connected()) {
+    Serial.printf("[PlanB] Sin conexión: se descarta la clase manual '%s' (QoS 0, no se reenvía)\n", clase);
+    return;
+  }
+  char json[160];
+  int n = eco::jsonVisionManual(json, sizeof(json), idsVision.siguiente(), clase, millis());
+  if (n < 0 || (size_t)n >= sizeof(json)) {
+    Serial.println("[PlanB] JSON demasiado largo: evento descartado");
+    return;
+  }
+  bool ok = mqtt.publish(topicVision, json);
+  Serial.printf("[PlanB] %s %s -> %s\n", ok ? "Publicado" : "ERROR al publicar", topicVision, json);
+}
+#endif
 
 void publicarTelemetria() {
   if (!pesoCalibrado() || !distanciaCalibrada()) {
@@ -406,6 +456,17 @@ void setup() {
   snprintf(topicEstado, sizeof(topicEstado), "ecotacho/%s/estado/sensores", ECO_TACHO_ID);
   snprintf(clientId, sizeof(clientId), "tacho01-sensores");  // único por nodo (el de visión es tacho01-vision)
   idsPeso.iniciar('p', esp_random());                         // nonce de arranque: evita choques tras un reinicio
+#if ECO_PLAN_B_BOTONES
+  snprintf(topicVision, sizeof(topicVision), "ecotacho/%s/vision/evento", ECO_TACHO_ID);
+  idsVision.iniciar('v', esp_random());
+  bool inicial[eco::N_BOTONES_MANUAL];
+  for (uint8_t i = 0; i < eco::N_BOTONES_MANUAL; ++i) {
+    pinMode(PINES_BOTONES[i], INPUT_PULLUP);
+    inicial[i] = digitalRead(PINES_BOTONES[i]) == LOW;
+  }
+  botones.reiniciar(inicial);
+  Serial.println("[PlanB] Activo: pulsadores en GPIO 18 (plástico), 19 (papel/cartón) y 21 (otros); o escribe 1, 2 o 3.");
+#endif
 
   WiFi.mode(WIFI_STA);
   mqtt.setServer(ECO_MQTT_HOST, ECO_MQTT_PORT);
@@ -423,6 +484,15 @@ void loop() {
   mantenerConexion(ahora);
   if (mqtt.connected()) mqtt.loop();
   atenderSerial();
+
+#if ECO_PLAN_B_BOTONES
+  {  // Plan B: pulsadores (antirrebote y un evento por pulsación)
+    bool pulsado[eco::N_BOTONES_MANUAL];
+    for (uint8_t i = 0; i < eco::N_BOTONES_MANUAL; ++i) pulsado[i] = digitalRead(PINES_BOTONES[i]) == LOW;
+    int b = botones.actualizar(pulsado, ahora);
+    if (b >= 0) publicarClaseManual((uint8_t)b);
+  }
+#endif
 
   // Balanza: se procesa cada muestra que el HX711 tenga lista (~10 por segundo)
   if (balanza.is_ready()) {
