@@ -167,11 +167,16 @@ static esp_err_t streamHandler(httpd_req_t* req) {
   if (res != ESP_OK) return res;
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   char cabecera[64];
+  int fallos = 0;
   while (true) {
     camera_fb_t* fb = esp_camera_fb_get();
     if (!fb) {
-      res = ESP_FAIL;
+      // Un error puntual de la cámara no debe cortar la vista: reintenta unas veces.
+      if (++fallos > 20) { res = ESP_FAIL; break; }
+      delay(50);
+      continue;
     } else {
+      fallos = 0;
       size_t n = snprintf(cabecera, sizeof(cabecera), PARTE, (unsigned)fb->len);
       res = httpd_resp_send_chunk(req, LIMITE, strlen(LIMITE));
       if (res == ESP_OK) res = httpd_resp_send_chunk(req, cabecera, n);
@@ -179,6 +184,7 @@ static esp_err_t streamHandler(httpd_req_t* req) {
       esp_camera_fb_return(fb);
     }
     if (res != ESP_OK) break;  // el navegador cerró la vista
+    delay(70);  // ≈ 12 fps: la vista previa no necesita más y así no se satura el Wi-Fi
   }
   return res;
 }
@@ -289,7 +295,7 @@ static bool iniciarCamara() {
   c.pin_sscb_scl = SIOC_GPIO_NUM;
   c.pin_pwdn = PWDN_GPIO_NUM;
   c.pin_reset = RESET_GPIO_NUM;
-  c.xclk_freq_hz = 20000000;
+  c.xclk_freq_hz = 10000000;      // 10 MHz: menos errores EV-EOF-OVF que 20 MHz con alimentación justa
   c.pixel_format = PIXFORMAT_JPEG;
   c.frame_size = FRAMESIZE_QVGA;  // 320x240: suficiente para entrenar a 96x96 y rápido de mover por Wi-Fi
   c.jpeg_quality = 10;            // menor número = mejor calidad
